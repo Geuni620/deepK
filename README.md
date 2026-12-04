@@ -203,6 +203,3 @@ deepK 자체 코드와 문서는 [MIT License](LICENSE)를 따릅니다. 이미�
 ## 문제·보안 제보
 
 일반 오류·기능 제안은 [GitHub Issues](https://github.com/Geuni620/deepK/issues), 보안 취약점은 [비공개 취약점 제보](https://github.com/Geuni620/deepK/security/advisories/new)로 보내주세요. 취약점 세부 내용이나 실제 원문·토큰·로그인 파일을 공개 이슈에 올리지 마세요. 제보에 필요한 정보와 대응 범위는 [보안 정책](SECURITY.md)에 있습니다.
-
-
-Claude 텍스트 번역에서 명시적 가능성 표현에 원문에 없는 시간 상한이 추가되면, 같은 모델로 한 번 교정 요청을 할 수 있습니다. 이 경우 구독 사용량과 완료 시간이 늘 수 있으며 재검사에도 실패하면 결과를 오류로 표시합니다. 일반적인 의미 정확성을 보증하는 검사는 아닙니다.

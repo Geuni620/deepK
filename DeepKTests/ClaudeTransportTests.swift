@@ -6,7 +6,7 @@ private enum ClaudeTransportTests {
     typealias Transport = ClaudeTranslationClient.Configuration.Transport
 
     static func runAll() async {
-        await inventedDurationBoundsAreRevisedOnce()
+        await recurringIntervalIsReturnedOnFirstRequest()
         inlineMarkupOnlyExtendsThePrompt()
         inheritedEnvironmentKeepsOnlyLaunchValues()
         await connectVerifiesSubscriptionWithoutInference()
@@ -108,42 +108,25 @@ private enum ClaudeTransportTests {
         )
     }
 
-    private static func inventedDurationBoundsAreRevisedOnce() async {
-        let source = "更新には2分かかる場合があります。"
-        require(ClaudeTranslationClient.addsUnsupportedTimeBound(source: source, translation: "최대 2분이 걸릴 수 있습니다."), "an invented duration bound is detected")
-        require(!ClaudeTranslationClient.addsUnsupportedTimeBound(source: "最大2分です。", translation: "최대 2분입니다."), "an explicit source bound is retained")
-        require(!ClaudeTranslationClient.addsUnsupportedTimeBound(source: "It may take 2 minutes or less.", translation: "최대 2분이 걸릴 수 있습니다."), "an explicit English upper bound must be preserved")
-        require(!ClaudeTranslationClient.addsUnsupportedTimeBound(source: "It could take as long as 2 minutes.", translation: "최대 2분이 걸릴 수 있습니다."), "an English duration upper bound must be preserved")
-        require(ClaudeTranslationClient.addsUnsupportedTimeBound(source: "It may take 2 minutes as long as backups are kept.", translation: "백업을 보관하면 최대 2분이 걸릴 수 있습니다."), "a condition unrelated to duration is not a source time bound")
-        require(!ClaudeTranslationClient.addsUnsupportedTimeBound(source: "5分以上かかることはありません。", translation: "최대 5분이 걸립니다."), "a bound expressed by source negation is not rewritten")
-        require(!ClaudeTranslationClient.addsUnsupportedTimeBound(source: "2分です。", translation: "최대 2분입니다."), "the narrow guard only claims to check explicit possible durations")
-        require(!ClaudeTranslationClient.addsUnsupportedTimeBound(source: "Show `2min`.", translation: "최대 2분"), "code is not duration prose")
-        require(!ClaudeTranslationClient.addsUnsupportedTimeBound(source: source, translation: "2분이 걸릴 수 있습니다."), "ordinary possibility is accepted")
+    private static func recurringIntervalIsReturnedOnFirstRequest() async {
+        let source = "It runs every 15 minutes. A reviewer may see it. That is not true anymore."
+        let translation = "15분마다 실행된다. 검토자가 볼 수도 있다. 더 이상 그렇지 않다."
+
         for transport in [Transport.automatic, .oneShotJSON] {
-            let validFixture = Fixture(name: "valid-bound-" + transport.rawValue)
-            let validClient = makeClient(mode: "duration-always", fixture: validFixture, transport: transport)
+            let fixture = Fixture(name: "recurring-interval-" + transport.rawValue)
+            let client = makeClient(mode: "recurring-interval", fixture: fixture, transport: transport)
+            let partial = PartialProbe()
             do {
-                let result = try await validClient.translate(text: "It may take 2 minutes or less.", source: "en", target: "ko")
-                require(result == "최대 2분이 걸릴 수 있습니다.", "a faithful upper bound is returned unchanged")
-                require(await validClient.lastFidelityRevisionCount == 0 && count(validFixture.start, "translation") == 1,
-                        "a valid source bound must not spend an extra correction request")
-            } catch { fail("valid source bound was rejected: \(error)") }
-            await validClient.disconnect(); validFixture.cleanup()
-            for mode in ["duration-once", "duration-always"] {
-                let fixture = Fixture(name: "fidelity-" + mode + transport.rawValue)
-                let client = makeClient(mode: mode, fixture: fixture, transport: transport)
-                let partial = PartialProbe()
-                do {
-                    let result = try await client.translate(text: source, source: "ja", target: "ko", onPartialText: { partial.record($0) })
-                    require(mode == "duration-once" && result == "2분이 걸릴 수 있습니다.", "one revision returns the corrected translation")
-                    require(partial.snapshots.allSatisfy { !$0.contains("최대") }, "unsafe draft is never streamed")
-                } catch ClaudeTranslationClient.ClientError.unverifiedTimeBound {
-                    require(mode == "duration-always", "still-invalid revisions are rejected")
-                    require(partial.snapshots.isEmpty, "invalid text is not published as a partial result")
-                } catch { fail("duration fidelity fixture failed: \(error)") }
-                require(count(fixture.start, "translation") == 2, "the fidelity revision is bounded to one extra request")
-                await client.disconnect(); fixture.cleanup()
-            }
+                let result = try await client.translate(text: source, source: "en", target: "ko",
+                                                        onPartialText: { partial.record($0) })
+                require(result == translation, "a recurring interval and an unrelated 'anymore' are returned intact")
+                require(count(fixture.start, "translation") == 1, "time expressions must not cause a second request")
+                if transport == .automatic {
+                    require(partial.snapshots.contains("15분마다 실행된다."), "an interval must not delay streaming")
+                }
+            } catch { fail("recurring interval translation failed: \(error)") }
+            await client.disconnect()
+            fixture.cleanup()
         }
     }
 
@@ -194,7 +177,8 @@ private enum ClaudeTransportTests {
             let args = try readJSONObject(at: argsMarker)
             let system = args["system_prompt"] as? String ?? ""
             require(system.contains("every source clause") && system.contains("never omit the object of a prohibition")
-                    && system.contains("never add time upper bounds"),
+                    && system.contains("recurring intervals, possible durations, and explicit limits")
+                    && system.contains("Only state a time limit when the source does."),
                     "both subscription transports must receive the omission, negation and modality fidelity instructions")
             require(args["tools"] as? String == "", "all built-in tools must be disabled")
             require(args["strict_mcp_config"] as? Bool == true, "MCP config must be strict")
