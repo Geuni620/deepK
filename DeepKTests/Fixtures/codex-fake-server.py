@@ -250,6 +250,8 @@ for line in sys.stdin:
             with open(thread_start_marker, "w", encoding="utf-8") as handle:
                 handle.write("received")
         params = message.get("params", {})
+        if MODE == "recurring-interval":
+            record_call("instructions", params.get("developerInstructions"))
         config_file = os.environ.get("DEEPK_THREAD_CONFIG_FILE")
         if config_file:
             with open(config_file, "w", encoding="utf-8") as handle:
@@ -371,10 +373,12 @@ for line in sys.stdin:
                     },
                 }
             )
-        elif MODE in ("normal", "late", "auth-error", "account-switch", "literal-echo", "mcp-removal-race") or IS_PREWARM or retried:
+        elif MODE in ("normal", "late", "auth-error", "account-switch", "literal-echo", "mcp-removal-race", "recurring-interval") or IS_PREWARM or retried:
             text = "안녕하세요" if MODE in ("normal", "auth-error", "account-switch", "mcp-removal-race") or retried else ("첫 번째" if TURN_COUNT == 1 else "두 번째")
             if IS_PREWARM:
                 text = "안녕하세요"
+            if MODE == "recurring-interval":
+                text = "15분마다 실행된다. 검토자가 볼 수도 있다. 더 이상 그렇지 않다."
             if MODE == "literal-echo":
                 prompt = message.get("params", {}).get("input", [{}])[0].get("text", "")
                 captured = re.search(r"<source_text>\n(.*?)\n</source_text>", prompt, re.S)

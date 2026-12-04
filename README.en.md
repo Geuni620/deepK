@@ -203,6 +203,3 @@ The Hanja reading table includes Unicode Unihan data. The full Unicode License v
 ## Bug and security reports
 
 Use [GitHub Issues](https://github.com/Geuni620/deepK/issues) for ordinary bugs and feature requests, and [private vulnerability reporting](https://github.com/Geuni620/deepK/security/advisories/new) for security vulnerabilities. Do not post vulnerability details, real source text, tokens, or login files in public issues. See the [security policy](SECURITY.md#private-vulnerability-reports) for report details and support scope.
-
-
-For Claude text translation, an invented time limit on an explicitly possible duration can trigger one correction with the same model. This may increase subscription usage and completion time. A still-invalid result is returned as an error. This narrow check does not guarantee general semantic accuracy.

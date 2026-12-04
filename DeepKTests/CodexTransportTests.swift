@@ -12,6 +12,7 @@ private enum CodexTransportTests {
     static func runAll() async {
         inlineMarkupOnlyExtendsThePrompt()
         await immediateResponseRaceAndFinalText()
+        await recurringIntervalUsesPromptGuidance()
         await mcpConfigurationRefreshesBeforeThreads()
         await cachedDiscoveryIsReusedAndLowEffortIsSelected()
         await disconnectInvalidatesDiscoveryCache()
@@ -760,6 +761,27 @@ private enum CodexTransportTests {
             fail("external account-mode fixture failed: \(error)")
         }
 
+        await client.disconnect()
+    }
+
+    private static func recurringIntervalUsesPromptGuidance() async {
+        let callsFile = temporaryMarker(named: "recurring-interval")
+        defer { try? FileManager.default.removeItem(at: callsFile) }
+        let client = makeClient(mode: "recurring-interval", callCountFile: callsFile)
+        do {
+            let result = try await client.translate(
+                text: "It runs every 15 minutes. A reviewer may see it. That is not true anymore.",
+                source: "en", target: "ko", model: "fixture-model"
+            )
+            let calls = readCallLog(callsFile)
+            require(calls.contains { $0.hasPrefix("instructions|")
+                    && $0.contains("recurring intervals, possible durations, and explicit limits")
+                    && $0.contains("Only state a time limit when the source does.") },
+                    "the translation thread must receive time-expression guidance")
+            require(result == "15분마다 실행된다. 검토자가 볼 수도 있다. 더 이상 그렇지 않다.",
+                    "the first translation is returned intact")
+            require(callCount("turn/start", in: calls) == 1, "time expressions must not cause a second turn")
+        } catch { fail("recurring interval translation failed: \(error)") }
         await client.disconnect()
     }
 

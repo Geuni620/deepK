@@ -7599,64 +7599,6 @@
         }
       }
     },
-    "원문에 없는 시간 상한이 번역에 추가됐습니다. 다시 번역하거나 다른 제공자를 선택해 주세요.": {
-      "extractionState": "manual",
-      "localizations": {
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "원문에 없는 시간 상한이 번역에 추가됐습니다. 다시 번역하거나 다른 제공자를 선택해 주세요."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The translation added a time limit not stated in the source. Translate again or select another provider."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "原文にない時間の上限が追加されました。再翻訳するか別のサービスを選んでください。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "翻譯加入了原文沒有的時間上限。請重新翻譯或選擇其他服務。"
-          }
-        }
-      }
-    },
-    "Claude 텍스트 번역은 시간 상한 교정 시 구독 요청이 한 번 늘 수 있습니다.": {
-      "extractionState": "manual",
-      "localizations": {
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Claude 텍스트 번역은 시간 상한 교정 시 구독 요청이 한 번 늘 수 있습니다."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Claude text translation may use one extra subscription request to correct an added time limit."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Claudeの文章翻訳では、追加された時間上限の修正に契約のリクエストをもう1回使う場合があります。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Claude 文字翻譯可能多使用一次訂閱請求，以修正額外加入的時間上限。"
-          }
-        }
-      }
-    },
     "글·이미지를 선택하고 ⌘C 두 번": {
       "extractionState": "manual",
       "localizations": {

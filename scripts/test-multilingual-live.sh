@@ -4,7 +4,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 if [[ "${1:-}" != --live || ( $# -ne 2 && $# -ne 3 ) ]]; then
   echo 'Usage: bash scripts/test-multilingual-live.sh --live <result.json>' >&2
-  echo 'Opt-in only: up to 66 existing-subscription translation requests; Claude may add one bounded duration revision; no API or retry loop.' >&2
+  echo 'Opt-in only: up to 66 existing-subscription translation requests; no API or retry loop.' >&2
   exit 2
 fi
 if [[ $# -eq 3 && "$3" != claude && "$3" != codex ]]; then

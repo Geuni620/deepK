@@ -12,7 +12,7 @@ import Foundation
   for sample in samples {
    let source = sample.source, target = sample.target, text = sample.input
    let output=try await client.translate(text:text,source:names[source]!,target:target,model:"claude-haiku-5-5")
-   rows.append(["source":source,"target":target,"input":text,"output":output,"fidelityRevisions":String(await client.lastFidelityRevisionCount)])
+   rows.append(["source":source,"target":target,"input":text,"output":output,"fidelityRevisions":"0"])
    let data=try JSONSerialization.data(withJSONObject:rows,options:[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes])
    try data.write(to:URL(fileURLWithPath:CommandLine.arguments[3]),options:.atomic)
    print("Completed",rows.count,"of",samples.count);fflush(stdout)

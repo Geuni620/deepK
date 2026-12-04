@@ -4,7 +4,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 if [[ "${1:-}" != --live || $# -ne 2 ]]; then
   echo 'Usage: bash scripts/test-fidelity-holdouts.sh --live <result.json>' >&2
-  echo 'Existing Claude subscription only: 9 translations, at most one duration revision each.' >&2
+  echo 'Existing Claude subscription only: 9 translations.' >&2
   exit 2
 fi
 BUILD_DIR="$PROJECT_ROOT/.build/language-checks"
