@@ -26,6 +26,8 @@ EXIT_MARKER = os.environ.get("DEEPK_CLAUDE_EXIT_MARKER")
 STREAM_MODE = os.environ.get("DEEPK_CLAUDE_STREAM_MODE") or MODE
 STREAM_BOOT_DELAY = float(os.environ.get("DEEPK_CLAUDE_STREAM_BOOT_DELAY", "0") or "0")
 DEFAULT_MODEL = "claude-haiku-5-5"
+INTERVAL_PREFIX = "15분마다 실행된다."
+INTERVAL_REST = " 검토자가 볼 수도 있다. 더 이상 그렇지 않다."
 
 ARGS = sys.argv[1:]
 IS_STREAM = "--input-format" in ARGS and ARGS[ARGS.index("--input-format") + 1 :][:1] == ["stream-json"]
@@ -380,10 +382,10 @@ def stream_main() -> None:
         emit(stream_result(model, ""))
         wait_for_eof_and_exit()
 
-    if mode in {"duration-once", "duration-always"}:
-        text = "최대 2분이 걸릴 수 있습니다." if mode == "duration-always" or translation_count() == 1 else "2분이 걸릴 수 있습니다."
-        emit(text_delta(text))
-        emit(stream_result(model, text))
+    if mode == "recurring-interval":
+        emit(text_delta(INTERVAL_PREFIX))
+        emit(text_delta(INTERVAL_REST))
+        emit(stream_result(model, INTERVAL_PREFIX + INTERVAL_REST))
         wait_for_eof_and_exit()
 
     for chunk in ("안", "녕", "하세요"):
@@ -422,9 +424,8 @@ if INPUT_MARKER:
     append_marker(INPUT_MARKER, json.dumps({"transport": "json", "content": content}, ensure_ascii=False) + "\n")
 
 
-if MODE in {"duration-once", "duration-always"}:
-    text = "최대 2분이 걸릴 수 있습니다." if MODE == "duration-always" or translation_count() == 1 else "2분이 걸릴 수 있습니다."
-    emit(stream_result(argument_value("--model") or DEFAULT_MODEL, text))
+if MODE == "recurring-interval":
+    emit(stream_result(argument_value("--model") or DEFAULT_MODEL, INTERVAL_PREFIX + INTERVAL_REST))
     raise SystemExit(0)
 
 if MODE in {"timeout", "cancellation"}:

@@ -50,13 +50,13 @@ import Foundation
                         results.append(Result(provider: provider, model: model, source: source, target: target, sample: sample.id,
                                               input: input, output: output,
                                               milliseconds: Double(duration.seconds)*1000 + Double(duration.attoseconds)/1e15,
-                                              failures: failures, error: nil, fidelityRevisions: provider == "claude" ? await claude.lastFidelityRevisionCount : 0))
+                                              failures: failures, error: nil, fidelityRevisions: 0))
                     } catch {
                         let duration = start.duration(to: .now).components
                         results.append(Result(provider: provider, model: model, source: source, target: target, sample: sample.id,
                                               input: input, output: nil,
                                               milliseconds: Double(duration.seconds)*1000 + Double(duration.attoseconds)/1e15,
-                                              failures: [], error: error.localizedDescription, fidelityRevisions: provider == "claude" ? await claude.lastFidelityRevisionCount : 0))
+                                              failures: [], error: error.localizedDescription, fidelityRevisions: 0))
                         stopped = true // no fallback, retry loop, or further subscription requests after a transport failure
                     }
                     let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]

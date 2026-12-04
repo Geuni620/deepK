@@ -624,8 +624,6 @@ final class AppModel: NSObject, NSWindowDelegate {
                 return .authenticationRequired(message: message)
             case let .modelUnavailable(model):
                 return .failure(message: DKFormat("선택한 Claude Code 모델을 사용할 수 없습니다: %1$@", model))
-            case .unverifiedTimeBound:
-                return .failure(message: DKLocalized("원문에 없는 시간 상한이 번역에 추가됐습니다. 다시 번역하거나 다른 제공자를 선택해 주세요."))
             default:
                 return .failure(message: error.localizedDescription)
             }

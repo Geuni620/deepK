@@ -441,11 +441,6 @@ struct FinalSettingsView: View {
                 )
                 .help(DKLocalized("새 설정은 ‘다시 번역’ 또는 다음 원문부터 사용합니다."))
             }
-            if app.selectedProvider == .claude {
-                Text(DKLocalized("Claude 텍스트 번역은 시간 상한 교정 시 구독 요청이 한 번 늘 수 있습니다."))
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
-                    .padding(.horizontal, 20).padding(.vertical, 8)
-            }
             Divider().padding(.horizontal, 20)
             copyFormatRow
         }.padding(.top, 8).padding(.bottom, 10)
