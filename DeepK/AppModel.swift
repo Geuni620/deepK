@@ -120,6 +120,8 @@ final class AppModel: NSObject, NSWindowDelegate {
     @ObservationIgnored private var requestStarted: TimeInterval?
     @ObservationIgnored private var launched = false
     @ObservationIgnored private var activationObserver: NSObjectProtocol?
+    /// 전체 화면 중에 받은 백그라운드 호출. 전체 화면이 끝나면 번역 창을 보여 준다.
+    @ObservationIgnored private var showAfterFullScreen = false
     @ObservationIgnored private var shortcutMenuItem: NSMenuItem?
     @ObservationIgnored private var shortcutFailureFeedback: String?
     @ObservationIgnored private var briefFeedbackGeneration: UInt64 = 0
@@ -466,6 +468,10 @@ final class AppModel: NSObject, NSWindowDelegate {
             },
             workspaceCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.setSystemAsleep(false) }
+            },
+            // 전체 화면을 나오거나 다른 데스크톱으로 옮기면 Space가 바뀐다.
+            workspaceCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.showDeferredWindow() }
             },
         ]
         if shortcutEnabled && !shortcutReady && !UserDefaults.standard.bool(forKey: "shortcutSetupShown") {
@@ -1477,9 +1483,28 @@ final class AppModel: NSObject, NSWindowDelegate {
         return false
     }
 
+    /// Space가 바뀐 직후에는 전체 화면을 나오는 애니메이션이 남아 있을 수 있어 한 번 더 확인한다.
+    private func showDeferredWindow(retry: Bool = true) {
+        guard showAfterFullScreen else { return }
+        showWindow(activate: false, nearPointer: true)
+        guard retry && showAfterFullScreen else { return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(800))
+            self?.showDeferredWindow(retry: false)
+        }
+    }
+
     func showWindow(activate: Bool = true, nearPointer: Bool = false, preview: Bool = false) {
         // A background shortcut may update a minimized window without restoring it.
         if !activate && window?.isMiniaturized == true { return }
+        let pointer = NSEvent.mouseLocation
+        let pointerScreen = NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main
+        // 전체 화면으로 보는 영상·앱 위에는 띄우지 않는다. 번역은 계속하고, 전체 화면이 끝나면 창을 보여 준다.
+        if !activate, FullScreenCover.isActive(on: nearPointer ? pointerScreen : (window?.screen ?? pointerScreen)) {
+            showAfterFullScreen = true
+            return
+        }
+        showAfterFullScreen = false
         let wasVisible = window?.isVisible == true
         if window == nil {
             let panel = TranslationPanel(
@@ -1501,8 +1526,7 @@ final class AppModel: NSObject, NSWindowDelegate {
             hintClaude(.windowShown)
         }
         if nearPointer, let window {
-            let pointer = NSEvent.mouseLocation
-            let screen = NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main
+            let screen = pointerScreen
             // An open window on the pointer's screen stays put so the text being read does not move.
             if !wasVisible || window.screen != screen, let bounds = screen?.visibleFrame {
                 let x = min(max(pointer.x + 16, bounds.minX), max(bounds.minX, bounds.maxX - window.frame.width))
