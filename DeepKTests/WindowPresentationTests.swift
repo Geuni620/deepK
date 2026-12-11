@@ -14,6 +14,7 @@ struct WindowPresentationTests {
         precondition(window.collectionBehavior == [.moveToActiveSpace, .fullScreenNone],
                      "translation belongs to one Space and must not accompany full-screen windows")
         testOpeningResizeDoesNotAnimate()
+        testFullScreenCoverDetection()
         testDefaultPolicyAndPersistence()
         testManualResizeAndPreviewPolicy()
         testToggleAndLayoutThreshold()
@@ -28,6 +29,32 @@ struct WindowPresentationTests {
             resizeAnimationFlags.append(animateFlag)
             super.setFrame(frameRect, display: flag, animate: animateFlag)
         }
+    }
+
+    private static func testFullScreenCoverDetection() {
+        typealias Info = FullScreenCover.WindowInfo
+        let own: pid_t = 100, other: pid_t = 200
+        // 주 화면 1440×900, 오른쪽 보조 화면 1920×1080(아래쪽 정렬). AppKit 좌표는 왼쪽 아래 원점이다.
+        let primary = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let secondary = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
+        let primaryFull = Info(bounds: CGRect(x: 0, y: 0, width: 1440, height: 900), layer: 0, ownerPID: other)
+        precondition(FullScreenCover.covers(screenFrame: primary, primaryHeight: 900, windows: [primaryFull], excluding: own),
+                     "another app's window filling the screen is full screen")
+        let zoomed = Info(bounds: CGRect(x: 0, y: 25, width: 1440, height: 800), layer: 0, ownerPID: other)
+        precondition(!FullScreenCover.covers(screenFrame: primary, primaryHeight: 900, windows: [zoomed], excluding: own),
+                     "a maximized window below the menu bar is not full screen")
+        let menuBar = Info(bounds: CGRect(x: 0, y: 0, width: 1440, height: 900), layer: 25, ownerPID: other)
+        precondition(!FullScreenCover.covers(screenFrame: primary, primaryHeight: 900, windows: [menuBar], excluding: own),
+                     "system overlays above normal windows do not count")
+        let ownFull = Info(bounds: CGRect(x: 0, y: 0, width: 1440, height: 900), layer: 0, ownerPID: own)
+        precondition(!FullScreenCover.covers(screenFrame: primary, primaryHeight: 900, windows: [ownFull], excluding: own),
+                     "deepK's own windows never block deepK")
+        // 보조 화면은 CGWindowList 좌표에서 y = 900 - 1080 = -180에서 시작한다.
+        let secondaryFull = Info(bounds: CGRect(x: 1440, y: -180, width: 1920, height: 1080), layer: 0, ownerPID: other)
+        precondition(FullScreenCover.covers(screenFrame: secondary, primaryHeight: 900, windows: [secondaryFull], excluding: own),
+                     "full screen on a secondary display is found in flipped coordinates")
+        precondition(!FullScreenCover.covers(screenFrame: primary, primaryHeight: 900, windows: [secondaryFull], excluding: own),
+                     "full screen on another display leaves this display free")
     }
 
     @MainActor
