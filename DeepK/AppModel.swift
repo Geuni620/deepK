@@ -355,6 +355,9 @@ final class AppModel: NSObject, NSWindowDelegate {
                   !NSApp.windows.contains(where: { $0.attachedSheet != nil }) else { return false }
             return presentUpdateNotice(release)
         }
+        updates.onTerminateForRelaunch = {
+            NSApp.terminate(nil)
+        }
         updates.start()
         monitor.onDiagnostic = { [weak self] state in
             guard let self else { return }
@@ -1323,13 +1326,18 @@ final class AppModel: NSObject, NSWindowDelegate {
     }
 
     private func updateShortcutMenu() {
-        if let release = updates.availableRelease {
-            updateMenuItem?.title = DKFormat("%1$@ 업데이트 안내…", release.version)
+        if updates.isInstalling {
+            updateMenuItem?.title = DKLocalized("업데이트하는 중…")
             updateMenuItem?.isHidden = false
+            updateMenuItem?.isEnabled = true
+        } else if let release = updates.availableRelease {
+            updateMenuItem?.title = DKFormat("%1$@ 업데이트…", release.version)
+            updateMenuItem?.isHidden = false
+            updateMenuItem?.isEnabled = !updates.isChecking
         } else {
             updateMenuItem?.isHidden = true
+            updateMenuItem?.isEnabled = !updates.isChecking
         }
-        updateMenuItem?.isEnabled = !updates.isChecking
         shortcutMenuItem?.title = shortcutMessage
         statusItem?.button?.toolTip = "\(AppIdentity.displayName) · \(shortcutMessage)"
         statusItem?.button?.image = menuBarImage()
@@ -1338,10 +1346,30 @@ final class AppModel: NSObject, NSWindowDelegate {
     @discardableResult
     private func presentUpdateNotice(_ release: AppRelease) -> Bool {
         guard let current = updates.currentVersion else { return false }
-        return updateNotice.present(release, currentVersion: current, near: statusItem?.button?.window?.frame)
+        return updateNotice.present(release, currentVersion: current, updates: updates, near: statusItem?.button?.window?.frame)
+    }
+
+    @objc func openAvailableUpdate() {
+        if updates.isInstalling {
+            if updateNotice.isVisible {
+                updateNotice.bringToFront()
+            } else if let release = updates.availableRelease {
+                _ = presentUpdateNotice(release)
+            }
+            return
+        }
+        if let release = updates.availableRelease {
+            if presentUpdateNotice(release) { updates.didPresent(release) }
+            return
+        }
+        checkForUpdates()
     }
 
     @objc func checkForUpdates() {
+        if updates.isInstalling {
+            openAvailableUpdate()
+            return
+        }
         guard updateCheckTask == nil else { return }
         updateCheckTask = Task { [weak self] in
             guard let self else { return }
@@ -1642,7 +1670,7 @@ final class AppModel: NSObject, NSWindowDelegate {
         menu.addItem(.separator())
 
         // 새 버전이 없으면 숨긴다. 직접 확인은 설정의 '업데이트 확인…'에서 한다.
-        let update = NSMenuItem(title: DKLocalized("업데이트 확인…"), action: #selector(checkForUpdates), keyEquivalent: "")
+        let update = NSMenuItem(title: DKLocalized("업데이트 확인…"), action: #selector(openAvailableUpdate), keyEquivalent: "")
         update.target = self
         update.isHidden = true
         menu.addItem(update)
