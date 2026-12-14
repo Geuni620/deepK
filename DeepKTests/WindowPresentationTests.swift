@@ -55,6 +55,34 @@ struct WindowPresentationTests {
                      "full screen on a secondary display is found in flipped coordinates")
         precondition(!FullScreenCover.covers(screenFrame: primary, primaryHeight: 900, windows: [secondaryFull], excluding: own),
                      "full screen on another display leaves this display free")
+        let offset = Info(bounds: CGRect(x: 0, y: 25, width: 1440, height: 900), layer: 0, ownerPID: other)
+        precondition(!FullScreenCover.covers(screenFrame: primary, primaryHeight: 900, windows: [offset], excluding: own),
+                     "a screen-sized window pushed below the top is not full screen")
+        let short = Info(bounds: CGRect(x: 0, y: 0, width: 1440, height: 875), layer: 0, ownerPID: other)
+        precondition(!FullScreenCover.covers(screenFrame: primary, primaryHeight: 900, windows: [short], excluding: own),
+                     "a window shorter than the screen is not full screen")
+        // 같은 크기의 화면 두 개가 나란히 있으면 크기만으로는 구별되지 않는다.
+        let twin = CGRect(x: 1440, y: 0, width: 1440, height: 900)
+        let twinFull = Info(bounds: CGRect(x: 1440, y: 0, width: 1440, height: 900), layer: 0, ownerPID: other)
+        precondition(FullScreenCover.covers(screenFrame: twin, primaryHeight: 900, windows: [twinFull], excluding: own)
+                     && !FullScreenCover.covers(screenFrame: primary, primaryHeight: 900, windows: [twinFull], excluding: own),
+                     "full screen on a same-size neighbour leaves this display free")
+
+        // 맨 앞 앱의 창은 자기 화면에 대해서만 답하고, 다른 화면은 창 목록에 맡긴다.
+        typealias Focused = FullScreenCover.FocusedWindow
+        let focusedOnTwin = Focused(fullScreen: true, frame: CGRect(x: 1440, y: 0, width: 1440, height: 900))
+        precondition(FullScreenCover.focusedWindowAnswer(focusedOnTwin, screenFrame: primary, primaryHeight: 900) == nil,
+                     "a full-screen app on another display does not hold back a window on this one")
+        precondition(FullScreenCover.focusedWindowAnswer(focusedOnTwin, screenFrame: twin, primaryHeight: 900) == true,
+                     "a full-screen app on this display holds the window back")
+        let normalOnPrimary = Focused(fullScreen: false, frame: CGRect(x: 100, y: 100, width: 800, height: 600))
+        precondition(FullScreenCover.focusedWindowAnswer(normalOnPrimary, screenFrame: primary, primaryHeight: 900) == false,
+                     "a normal window on this display leaves it free")
+        precondition(FullScreenCover.focusedWindowAnswer(normalOnPrimary, screenFrame: twin, primaryHeight: 900) == nil,
+                     "a normal window elsewhere says nothing about a video filling this display")
+        precondition(FullScreenCover.focusedWindowAnswer(Focused(fullScreen: true, frame: nil), screenFrame: primary,
+                                                         primaryHeight: 900) == true,
+                     "without a frame the full-screen flag still answers")
     }
 
     @MainActor

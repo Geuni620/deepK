@@ -473,6 +473,10 @@ final class AppModel: NSObject, NSWindowDelegate {
             workspaceCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.showDeferredWindow() }
             },
+            // 앱 자체 전체 화면처럼 Space가 바뀌지 않는 가림은 다른 앱으로 옮길 때 다시 확인한다.
+            workspaceCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.showDeferredWindow() }
+            },
         ]
         if shortcutEnabled && !shortcutReady && !UserDefaults.standard.bool(forKey: "shortcutSetupShown") {
             UserDefaults.standard.set(true, forKey: "shortcutSetupShown")
@@ -1446,6 +1450,7 @@ final class AppModel: NSObject, NSWindowDelegate {
         // 상시 표시 패널과 설정 창이 macOS의 권한 안내를 가리지 않게 한다.
         // 번역 내용과 원래 앱 정보는 유지해 다시 열었을 때 이어서 사용한다.
         closeSettingsWindow()
+        showAfterFullScreen = false
         window?.orderOut(nil)
     }
 
@@ -1462,6 +1467,8 @@ final class AppModel: NSObject, NSWindowDelegate {
         invocation = nil
         originalApplication = nil
         pendingCopy = nil
+        // 닫은 번역은 전체 화면이 끝난 뒤에도 다시 띄우지 않는다.
+        showAfterFullScreen = false
         #if DEEPK_IMAGE_TRANSLATION || DEEPK_IMAGE_TRANSLATION_POC
         ImagePOCIntegration.shared.cancelImport()
         imageInput.clear()
@@ -1483,14 +1490,14 @@ final class AppModel: NSObject, NSWindowDelegate {
         return false
     }
 
-    /// Space가 바뀐 직후에는 전체 화면을 나오는 애니메이션이 남아 있을 수 있어 한 번 더 확인한다.
-    private func showDeferredWindow(retry: Bool = true) {
+    /// Space가 바뀐 직후에는 전체 화면을 나오는 애니메이션이 남아 있을 수 있어 조금 뒤 두 번 더 확인한다.
+    private func showDeferredWindow(retries: ArraySlice<Duration> = [.milliseconds(800), .seconds(2)]) {
         guard showAfterFullScreen else { return }
         showWindow(activate: false, nearPointer: true)
-        guard retry && showAfterFullScreen else { return }
+        guard showAfterFullScreen, let delay = retries.first else { return }
         Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(800))
-            self?.showDeferredWindow(retry: false)
+            try? await Task.sleep(for: delay)
+            self?.showDeferredWindow(retries: retries.dropFirst())
         }
     }
 

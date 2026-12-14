@@ -272,10 +272,19 @@ enum FullScreenCover {
         var ownerPID: pid_t
     }
 
-    /// `screenFrame`은 AppKit 좌표(주 화면 왼쪽 아래 원점)이고 `primaryHeight`는 주 화면 높이다.
+    /// 맨 앞 앱의 포커스 창. `frame`은 CGWindowList와 같은 좌표(주 화면 왼쪽 위 원점)이다.
+    struct FocusedWindow: Equatable {
+        var fullScreen: Bool
+        var frame: CGRect?
+    }
+
+    /// AppKit 좌표(주 화면 왼쪽 아래 원점)의 화면 영역을 CGWindowList 좌표로 바꾼다. `primaryHeight`는 주 화면 높이다.
+    static func windowListRect(screenFrame: CGRect, primaryHeight: CGFloat) -> CGRect {
+        CGRect(x: screenFrame.minX, y: primaryHeight - screenFrame.maxY, width: screenFrame.width, height: screenFrame.height)
+    }
+
     static func covers(screenFrame: CGRect, primaryHeight: CGFloat, windows: [WindowInfo], excluding pid: pid_t) -> Bool {
-        let target = CGRect(x: screenFrame.minX, y: primaryHeight - screenFrame.maxY,
-                            width: screenFrame.width, height: screenFrame.height)
+        let target = windowListRect(screenFrame: screenFrame, primaryHeight: primaryHeight)
         return windows.contains { window in
             window.layer == 0 && window.ownerPID != pid
                 && abs(window.bounds.minX - target.minX) <= 1 && abs(window.bounds.minY - target.minY) <= 1
@@ -283,28 +292,48 @@ enum FullScreenCover {
         }
     }
 
-    /// 맨 앞 앱의 창이 전체 화면이면 true. 손쉬운 사용 권한이 있으면 macOS가 알려 주는 전체 화면 상태를 쓰고,
-    /// 없으면 화면 전체를 덮는 다른 앱의 창이 있는지로 판단한다.
+    /// 맨 앞 앱의 포커스 창은 자기가 있는 화면에 대해서만 답한다. 다른 화면이면 nil을 돌려 창 목록으로 판단하게 한다.
+    static func focusedWindowAnswer(_ focused: FocusedWindow, screenFrame: CGRect, primaryHeight: CGFloat) -> Bool? {
+        guard let frame = focused.frame else { return focused.fullScreen }
+        let target = windowListRect(screenFrame: screenFrame, primaryHeight: primaryHeight)
+        return target.contains(CGPoint(x: frame.midX, y: frame.midY)) ? focused.fullScreen : nil
+    }
+
+    /// 창이 뜰 화면이 전체 화면으로 덮여 있으면 true. 손쉬운 사용 권한이 있고 맨 앞 앱의 창이 그 화면에 있으면
+    /// macOS가 알려 주는 전체 화면 상태를 쓰고, 그 밖에는 화면 전체를 덮는 다른 앱의 창이 있는지로 판단한다.
     @MainActor static func isActive(on screen: NSScreen?) -> Bool {
-        if AXIsProcessTrusted(), let frontmost = NSWorkspace.shared.frontmostApplication,
+        if AXIsProcessTrusted(), let screen, let primary = NSScreen.screens.first,
+           let frontmost = NSWorkspace.shared.frontmostApplication,
            frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier,
-           let fullScreen = focusedWindowIsFullScreen(frontmost.processIdentifier) {
-            return fullScreen
+           let focused = focusedWindow(frontmost.processIdentifier),
+           let answer = focusedWindowAnswer(focused, screenFrame: screen.frame, primaryHeight: primary.frame.height) {
+            return answer
         }
         return windowCovers(screen)
     }
 
-    private static func focusedWindowIsFullScreen(_ pid: pid_t) -> Bool? {
+    private static func focusedWindow(_ pid: pid_t) -> FocusedWindow? {
         let application = AXUIElementCreateApplication(pid)
-        // 응답하지 않는 앱 때문에 메인 스레드가 오래 멈추지 않게 한다.
+        // 응답하지 않는 앱 때문에 메인 스레드가 오래 멈추지 않게 한다. 시간 제한은 요소마다 따로 건다.
         AXUIElementSetMessagingTimeout(application, 0.25)
-        var window: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(application, kAXFocusedWindowAttribute as CFString, &window) == .success,
-              let window, CFGetTypeID(window) == AXUIElementGetTypeID() else { return nil }
+        guard let value = attribute(application, kAXFocusedWindowAttribute),
+              CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        let window = value as! AXUIElement
+        AXUIElementSetMessagingTimeout(window, 0.25)
+        guard let fullScreen = attribute(window, "AXFullScreen") as? Bool else { return nil }
+        var origin = CGPoint.zero, size = CGSize.zero
+        guard let position = attribute(window, kAXPositionAttribute), CFGetTypeID(position) == AXValueGetTypeID(),
+              AXValueGetValue(position as! AXValue, .cgPoint, &origin),
+              let extent = attribute(window, kAXSizeAttribute), CFGetTypeID(extent) == AXValueGetTypeID(),
+              AXValueGetValue(extent as! AXValue, .cgSize, &size) else {
+            return FocusedWindow(fullScreen: fullScreen, frame: nil)
+        }
+        return FocusedWindow(fullScreen: fullScreen, frame: CGRect(origin: origin, size: size))
+    }
+
+    private static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(window as! AXUIElement, "AXFullScreen" as CFString, &value) == .success,
-              let flag = value as? Bool else { return nil }
-        return flag
+        return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
     }
 
     @MainActor private static func windowCovers(_ screen: NSScreen?) -> Bool {
