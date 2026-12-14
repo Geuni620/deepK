@@ -292,21 +292,20 @@ public final class TranslationStore {
         followsSystemTarget = stored == "system"
         defaultTarget = TranslationLanguage(rawValue: stored).flatMap { TranslationLanguage.selectable.contains($0) ? $0 : nil }
             ?? TranslationLanguage.preferred(in: preferredLanguages)
-        if defaults.integer(forKey: "translationLanguagesVersion") >= 2 {
-            sourceOverride = defaults.string(forKey: "translationSource.v2").flatMap(TranslationLanguage.init(rawValue:))
-            targetOverride = defaults.string(forKey: "translationTarget.v2").flatMap(TranslationLanguage.init(rawValue:))
-        } else if let raw = defaults.string(forKey: "translationDirection"), let old = TranslationDirection(rawValue: raw) {
-            sourceOverride = old.fixedLanguages?.source
-            targetOverride = old.fixedLanguages?.target
-            if let target = old.fixedLanguages?.target { defaultTarget = target; followsSystemTarget = false }
+        // The source language is always detected at launch: a fixed source saved earlier, or migrated
+        // from the old English/Korean direction, would label every other language as that one.
+        if defaults.integer(forKey: "translationLanguagesVersion") < 2,
+           let raw = defaults.string(forKey: "translationDirection"), let old = TranslationDirection(rawValue: raw),
+           let target = old.fixedLanguages?.target {
+            defaultTarget = target; followsSystemTarget = false
         }
         saveLanguageSettings(to: defaults)
     }
 
     public func saveLanguageSettings(to defaults: UserDefaults) {
         defaults.set(2, forKey: "translationLanguagesVersion")
-        defaults.set(sourceOverride?.rawValue, forKey: "translationSource.v2")
-        // A target picked in the translation window belongs only to this session.
+        // Languages picked in the translation window belong only to this session.
+        defaults.removeObject(forKey: "translationSource.v2")
         defaults.removeObject(forKey: "translationTarget.v2")
         defaults.set(followsSystemTarget ? "system" : defaultTarget.rawValue, forKey: "translationDefaultTarget.v2")
     }
@@ -812,6 +811,8 @@ public final class TranslationStore {
     /// 두 번 복사는 즉시 처리한다. 연결 전에는 최신 입력 하나만 보관한다.
     /// 새 복사는 구조가 없어도 이전 복사의 링크를 항상 대체한다.
     public func invokeCopiedSource(_ source: CapturedSource) {
+        // A source picked for one copy does not carry over to new text: it is detected again.
+        if source.plain != sourceText { sourceOverride = nil }
         capturedSource = source
         invokeCopied(source)
     }
