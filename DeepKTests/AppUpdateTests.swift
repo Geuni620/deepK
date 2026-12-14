@@ -15,10 +15,11 @@ struct AppUpdateTests {
         try await failureRetryAndOptOut()
         try await deferredNoticeIsNotLost()
         await keepingCurrentVersionDoesNotRepeatWithinSession()
+        await skippedVersionIsNotAnnouncedAgain()
         await singleFlightAndLateCancellation()
         try await installerEndToEndAndSecurityGuards()
         try await controllerInstallFlowAndCancellation()
-        print("App update checks passed: versions, assets, transport, launch prompt, daily throttle, cache, opt-out, cancellation, and secure in-app installer")
+        print("App update checks passed: versions, assets, transport, launch prompt, skipped version, daily throttle, cache, opt-out, cancellation, and secure in-app installer")
     }
 
     private static func payload(
@@ -300,6 +301,51 @@ struct AppUpdateTests {
         let newer = await controller.check(trigger: .background)
         precondition(newer == .checked && notices == 2,
                      "a later release can still be announced after declining an earlier one")
+    }
+
+    private static func skippedVersionIsNotAnnouncedAgain() async {
+        let suite = "com.deepk.tests.updates.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let clock = UpdateClock()
+        let fetcher = UpdateFetcher(release: AppRelease(tag: "v0.2.1")!)
+        let controller = makeController(defaults, clock: clock, fetcher: fetcher)
+        var notices = 0
+        controller.onUpdateAvailable = { _ in notices += 1; return true }
+        _ = await controller.check(trigger: .launch)
+        precondition(notices == 1)
+
+        // Skipping a release the user was not offered is ignored.
+        controller.skip(AppRelease(tag: "v0.2.5")!)
+        precondition(defaults.string(forKey: "updateSkippedVersion") == nil)
+
+        controller.skip(controller.availableRelease!)
+
+        // Relaunching, online or offline, no longer announces the skipped version.
+        let reopened = makeController(defaults, clock: clock, fetcher: fetcher)
+        reopened.onUpdateAvailable = { _ in notices += 1; return true }
+        let relaunch = await reopened.check(trigger: .launch)
+        precondition(relaunch == .checked && notices == 1, "a skipped version must not be announced on launch")
+        let offline = makeController(defaults, clock: clock, fetcher: fetcher)
+        offline.onUpdateAvailable = { _ in notices += 1; return true }
+        await fetcher.set(failing: true)
+        let offlineLaunch = await offline.check(trigger: .launch)
+        precondition(offlineLaunch == .failed && notices == 1, "a cached skipped version must not be announced either")
+        await fetcher.set(failing: false)
+        clock.date.addTimeInterval(86_401)
+        let background = await reopened.check(trigger: .background)
+        precondition(background == .checked && notices == 1, "daily checks must not announce a skipped version")
+
+        // The skipped version stays available from the menu and from a manual check.
+        precondition(reopened.availableRelease?.version == AppVersion("0.2.1"))
+        let manual = await reopened.check(manual: true)
+        precondition(manual == .checked && reopened.availableRelease?.version == AppVersion("0.2.1"))
+
+        // A newer release is announced again.
+        await fetcher.set(release: AppRelease(tag: "v0.2.2")!)
+        clock.date.addTimeInterval(86_401)
+        let newer = await reopened.check(trigger: .background)
+        precondition(newer == .checked && notices == 2, "a release newer than the skipped one must be announced")
     }
 
     private static func installerEndToEndAndSecurityGuards() async throws {
