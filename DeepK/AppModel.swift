@@ -1313,8 +1313,12 @@ final class AppModel: NSObject, NSWindowDelegate {
     }
 
     private func updateShortcutMenu() {
-        updateMenuItem?.title = updates.availableRelease.map { DKFormat("%1$@ 업데이트 안내…", $0.version) }
-            ?? DKLocalized("업데이트 확인…")
+        if let release = updates.availableRelease {
+            updateMenuItem?.title = DKFormat("%1$@ 업데이트 안내…", release.version)
+            updateMenuItem?.isHidden = false
+        } else {
+            updateMenuItem?.isHidden = true
+        }
         updateMenuItem?.isEnabled = !updates.isChecking
         shortcutMenuItem?.title = shortcutMessage
         statusItem?.button?.toolTip = "\(AppIdentity.displayName) · \(shortcutMessage)"
@@ -1585,9 +1589,16 @@ final class AppModel: NSObject, NSWindowDelegate {
         item.button?.image = menuBarImage()
         item.button?.setAccessibilityLabel(AppIdentity.displayName)
         let menu = NSMenu()
+        // 순서: 상태 → 자주 쓰는 동작 → (새 버전이 있을 때만) 업데이트 · 설정 → 종료는 맨 아래.
         let status = NSMenuItem(title: shortcutMessage, action: #selector(openSettings), keyEquivalent: "")
         status.target = self
         menu.addItem(status)
+        shortcutMenuItem = status
+        menu.addItem(.separator())
+
+        let open = NSMenuItem(title: DKFormat("%1$@ 열기", AppIdentity.displayName), action: #selector(openFromMenu), keyEquivalent: "")
+        open.target = self
+        menu.addItem(open)
         let sizeItem = NSMenuItem(title: DKLocalized("창 크기"), action: nil, keyEquivalent: "")
         let sizeMenu = NSMenu(title: DKLocalized("창 크기"))
         for (title, action) in [(DKLocalized("작게 · 420×296"), #selector(showSmallWindow)), (DKLocalized("크게 · 880×600"), #selector(showLargeWindow))] {
@@ -1597,20 +1608,26 @@ final class AppModel: NSObject, NSWindowDelegate {
         }
         sizeItem.submenu = sizeMenu
         menu.addItem(sizeItem)
-
         menu.addItem(.separator())
-        shortcutMenuItem = status
-        for (title, action) in [(DKFormat("%1$@ 열기", AppIdentity.displayName), #selector(openFromMenu)), (DKLocalized("설정"), #selector(openSettings)), (DKLocalized("종료"), #selector(quit))] {
-            let menuItem = NSMenuItem(title: title, action: action, keyEquivalent: "")
-            menuItem.target = self
-            menu.addItem(menuItem)
-        }
+
+        // 새 버전이 없으면 숨긴다. 직접 확인은 설정의 '업데이트 확인…'에서 한다.
         let update = NSMenuItem(title: DKLocalized("업데이트 확인…"), action: #selector(checkForUpdates), keyEquivalent: "")
         update.target = self
+        update.isHidden = true
         menu.addItem(update)
         updateMenuItem = update
+        let settings = NSMenuItem(title: DKLocalized("설정"), action: #selector(openSettings), keyEquivalent: "")
+        settings.target = self
+        menu.addItem(settings)
+        menu.addItem(.separator())
+
+        let quit = NSMenuItem(title: DKLocalized("종료"), action: #selector(quit), keyEquivalent: "")
+        quit.target = self
+        menu.addItem(quit)
         item.menu = menu
         statusItem = item
+        // 앞서 확인해 둔 새 버전이 있으면 첫 메뉴부터 보인다.
+        updateShortcutMenu()
     }
 
     @objc private func openFromMenu() {
