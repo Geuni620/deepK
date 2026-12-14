@@ -5,14 +5,27 @@ import SwiftUI
 @MainActor
 final class AppUpdateNotice: NSObject, NSWindowDelegate {
     /// The notice has a fixed width; its height always comes from the content.
-    static let contentWidth: CGFloat = 340
+    static let contentWidth: CGFloat = 360
 
     private var panel: NSPanel?
+    private weak var updates: AppUpdateController?
+    private var anchorFrame: CGRect?
+
+    var isVisible: Bool { panel?.isVisible == true }
 
     @discardableResult
-    func present(_ release: AppRelease, currentVersion: AppVersion, near anchor: CGRect?) -> Bool {
+    func present(_ release: AppRelease, currentVersion: AppVersion, updates: AppUpdateController, near anchor: CGRect?) -> Bool {
+        if let existing = panel, existing.isVisible, updates.isInstalling {
+            NSApp.unhideWithoutActivation()
+            existing.orderFrontRegardless()
+            return true
+        }
         dismiss()
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: Self.contentWidth, height: 120),
+        updates.resetInstallError()
+        self.updates = updates
+        self.anchorFrame = anchor
+
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: Self.contentWidth, height: 140),
                             styleMask: [.titled, .closable, .fullSizeContentView, .nonactivatingPanel],
                             backing: .buffered, defer: false)
         // The title stays for VoiceOver and Mission Control; the heading inside says the same thing.
@@ -30,49 +43,96 @@ final class AppUpdateNotice: NSObject, NSWindowDelegate {
         panel.standardWindowButton(.zoomButton)?.isHidden = true
         panel.delegate = self
 
-        let hostingView = NSHostingView(rootView: AppUpdateNoticeView(release: release, currentVersion: currentVersion,
+        let hostingView = NSHostingView(rootView: AppUpdateNoticeView(
+            release: release,
+            currentVersion: currentVersion,
+            updates: updates,
             onLater: { [weak self] in self?.dismiss() },
-            onOpen: { [weak self] in
-                self?.dismiss()
+            onUpdateNow: { updates.installAvailableUpdate() },
+            onCancel: { updates.cancelInstall() },
+            onOpenReleasePage: {
                 NSWorkspace.shared.open(release.pageURL)
-            }))
-        // The default options also push SwiftUI's minimum size onto the window. That minimum is measured at a
-        // narrow width, so wrapped text made the old panel 500-800pt tall. Report only the content's own size,
-        // and pin the window to it.
+            },
+            onLayoutChange: { [weak self] in self?.resizeToFit() }
+        ))
         hostingView.sizingOptions = [.intrinsicContentSize]
-        let size = hostingView.fittingSize
         panel.contentView = hostingView
+        let size = hostingView.fittingSize
         panel.setContentSize(size)
-        panel.contentMinSize = size
-        panel.contentMaxSize = size
+        panel.contentMinSize = NSSize(width: Self.contentWidth, height: 100)
+        panel.contentMaxSize = NSSize(width: Self.contentWidth, height: 420)
 
-        if let screen = anchor.flatMap({ frame in NSScreen.screens.first { $0.frame.intersects(frame) } }) ?? NSScreen.main {
-            let bounds = screen.visibleFrame
-            let desiredX = (anchor?.maxX ?? bounds.maxX) - panel.frame.width
-            let x = min(max(desiredX, bounds.minX + 12), max(bounds.minX + 12, bounds.maxX - panel.frame.width - 12))
-            panel.setFrameTopLeftPoint(NSPoint(x: x, y: min(anchor?.minY ?? bounds.maxY, bounds.maxY) - 8))
-        } else {
-            panel.center()
-        }
+        position(panel, near: anchor)
         self.panel = panel
         NSApp.unhideWithoutActivation()
         panel.orderFrontRegardless()
         return true
     }
 
+    func bringToFront() {
+        guard let panel, panel.isVisible else { return }
+        NSApp.unhideWithoutActivation()
+        panel.orderFrontRegardless()
+    }
+
     func dismiss() {
+        if updates?.installState.canCancel == true {
+            updates?.cancelInstall()
+        }
         panel?.orderOut(nil)
         panel = nil
     }
 
-    func windowWillClose(_ notification: Notification) { panel = nil }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        // Prevent dismissing mid-swap/relaunch so the user always sees installation complete.
+        if let state = updates?.installState, state.isBusy && !state.canCancel {
+            return false
+        }
+        return true
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if updates?.installState.canCancel == true {
+            updates?.cancelInstall()
+        }
+        panel = nil
+    }
+
+    private func position(_ panel: NSPanel, near anchor: CGRect?) {
+        let validAnchor = anchor.flatMap { $0.isEmpty ? nil : $0 }
+        if let screen = validAnchor.flatMap({ frame in NSScreen.screens.first { $0.frame.intersects(frame) } }) ?? NSScreen.main {
+            let bounds = screen.visibleFrame
+            let desiredX = (validAnchor?.maxX ?? bounds.maxX) - panel.frame.width
+            let x = min(max(desiredX, bounds.minX + 12), max(bounds.minX + 12, bounds.maxX - panel.frame.width - 12))
+            panel.setFrameTopLeftPoint(NSPoint(x: x, y: min(validAnchor?.minY ?? bounds.maxY, bounds.maxY) - 8))
+        } else {
+            panel.center()
+        }
+    }
+
+    private func resizeToFit() {
+        guard let panel, let contentView = panel.contentView else { return }
+        contentView.layoutSubtreeIfNeeded()
+        let fitting = contentView.fittingSize
+        let currentFrame = panel.frame
+        let newContentHeight = max(fitting.height, 100)
+        let newFrameSize = panel.frameRect(forContentRect: NSRect(x: 0, y: 0, width: Self.contentWidth, height: newContentHeight)).size
+        guard abs(newFrameSize.height - currentFrame.height) > 1 else { return }
+        let topY = currentFrame.maxY
+        let updatedFrame = NSRect(x: currentFrame.origin.x, y: topY - newFrameSize.height, width: newFrameSize.width, height: newFrameSize.height)
+        panel.setFrame(updatedFrame, display: true)
+    }
 }
 
 private struct AppUpdateNoticeView: View {
     let release: AppRelease
     let currentVersion: AppVersion
+    let updates: AppUpdateController
     let onLater: () -> Void
-    let onOpen: () -> Void
+    let onUpdateNow: () -> Void
+    let onCancel: () -> Void
+    let onOpenReleasePage: () -> Void
+    let onLayoutChange: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -83,47 +143,138 @@ private struct AppUpdateNoticeView: View {
                     .frame(width: 44, height: 44)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(DKLocalized("새 버전이 있습니다"))
+                    Text(headingText)
                         .font(.system(size: 13, weight: .semibold))
                         .fixedSize(horizontal: false, vertical: true)
                     versionChange
-                    Text(DKLocalized("지금 업데이트하지 않아도 현재 버전으로 계속 사용할 수 있습니다."))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    detailContent
                 }
             }
-            // Long labels stack instead of truncating; the height still follows the content.
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    Spacer(minLength: 0)
-                    laterButton
-                    openButton
-                }
-                VStack(alignment: .trailing, spacing: 8) {
-                    openButton
-                    laterButton
-                }
-                .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            .controlSize(.regular)
+            footerRow
         }
         // Top inset clears the transparent title bar's close button.
         .padding(EdgeInsets(top: 30, leading: 18, bottom: 16, trailing: 18))
         .frame(width: AppUpdateNotice.contentWidth, alignment: .topLeading)
         .fixedSize(horizontal: false, vertical: true)
         .ignoresSafeArea()
+        .onChange(of: updates.installState) { _, _ in
+            onLayoutChange()
+        }
     }
 
-    private var laterButton: some View {
-        Button(DKLocalized("계속 사용"), action: onLater)
-            .keyboardShortcut(.cancelAction)
+    private var headingText: String {
+        switch updates.installState {
+        case .idle:
+            DKLocalized("새 버전이 있습니다")
+        case .checking, .downloading, .verifying, .installing:
+            DKLocalized("deepK 업데이트 중…")
+        case .relaunching:
+            DKLocalized("새 버전으로 다시 여는 중…")
+        case .failed:
+            DKLocalized("업데이트하지 못했습니다")
+        }
     }
 
-    /// A nonactivating panel is rarely key, so AppKit draws this gray; order and label carry the emphasis.
-    private var openButton: some View {
-        Button(DKLocalized("업데이트 안내 열기"), action: onOpen)
-            .buttonStyle(.borderedProminent)
+    @ViewBuilder
+    private var detailContent: some View {
+        switch updates.installState {
+        case .idle:
+            Text(DKLocalized("지금 업데이트하면 새 버전을 자동으로 내려받아 설치하고 다시 엽니다. 지금 업데이트하지 않아도 현재 버전으로 계속 사용할 수 있습니다."))
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        case .checking:
+            progressSection(progress: nil, caption: DKLocalized("업데이트 정보를 확인하는 중…"))
+        case .downloading(let progress):
+            progressSection(progress: progress, caption: downloadCaption(progress: progress))
+        case .verifying:
+            progressSection(progress: nil, caption: DKLocalized("파일 무결성과 서명을 확인하는 중…"))
+        case .installing:
+            progressSection(progress: nil, caption: DKLocalized("앱을 교체하는 중…"))
+        case .relaunching:
+            progressSection(progress: 1, caption: DKLocalized("잠시 후 새 버전이 열립니다."))
+        case .failed(let message):
+            Text(message)
+                .font(.system(size: 11))
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func progressSection(progress: Double?, caption: String) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if let progress {
+                ProgressView(value: progress, total: 1)
+                    .progressViewStyle(.linear)
+            } else {
+                ProgressView()
+                    .progressViewStyle(.linear)
+            }
+            Text(caption)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.top, 2)
+    }
+
+    private func downloadCaption(progress: Double?) -> String {
+        guard let progress else { return DKLocalized("새 버전을 내려받는 중…") }
+        let percent = Int((min(max(progress, 0), 1) * 100).rounded())
+        return DKFormat("새 버전을 내려받는 중… (%1$@)", "\(percent)%")
+    }
+
+    @ViewBuilder
+    private var footerRow: some View {
+        switch updates.installState {
+        case .idle:
+            HStack(spacing: 8) {
+                Button(DKLocalized("릴리스 노트"), action: onOpenReleasePage)
+                    .font(.system(size: 11))
+                    .buttonStyle(.link)
+                Spacer(minLength: 0)
+                Button(DKLocalized("나중에"), action: onLater)
+                    .keyboardShortcut(.cancelAction)
+                Button(DKLocalized("지금 업데이트"), action: onUpdateNow)
+                    .buttonStyle(.borderedProminent)
+            }
+            .controlSize(.regular)
+        case .checking, .downloading, .verifying, .installing, .relaunching:
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                if updates.installState.canCancel {
+                    Button(DKLocalized("취소"), action: onCancel)
+                        .keyboardShortcut(.cancelAction)
+                }
+            }
+            .controlSize(.regular)
+        case .failed:
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Button(DKLocalized("릴리스 페이지 열기"), action: onOpenReleasePage)
+                        .font(.system(size: 11))
+                        .buttonStyle(.link)
+                    Spacer(minLength: 0)
+                    Button(DKLocalized("닫기"), action: onLater)
+                        .keyboardShortcut(.cancelAction)
+                    Button(DKLocalized("다시 시도"), action: onUpdateNow)
+                        .buttonStyle(.borderedProminent)
+                }
+                VStack(alignment: .trailing, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button(DKLocalized("닫기"), action: onLater)
+                            .keyboardShortcut(.cancelAction)
+                        Button(DKLocalized("다시 시도"), action: onUpdateNow)
+                            .buttonStyle(.borderedProminent)
+                    }
+                    Button(DKLocalized("릴리스 페이지 열기"), action: onOpenReleasePage)
+                        .font(.system(size: 11))
+                        .buttonStyle(.link)
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .controlSize(.regular)
+        }
     }
 
     /// Numbers only, so the row needs no translation; the localized sentence is read aloud instead.

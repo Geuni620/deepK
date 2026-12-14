@@ -166,7 +166,7 @@ struct FinalSettingsView: View {
             Divider().padding(.horizontal, 20)
 
             loginItemRow
-            settingToggleRow(title: DKLocalized("새 버전 알림"), subtitle: DKLocalized("하루 한 번 확인합니다. 업데이트는 선택 사항입니다."), isOn: Binding(
+            settingToggleRow(title: DKLocalized("새 버전 알림"), subtitle: DKLocalized("앱을 열 때와 하루 한 번 확인해 업데이트 여부를 물어봅니다."), isOn: Binding(
                 get: { app.updates.automaticallyChecks }, set: { app.updates.setAutomaticallyChecks($0) }))
         }
         .padding(.top, 8)
@@ -586,10 +586,21 @@ struct FinalSettingsView: View {
                 .foregroundStyle(Color(nsColor: .tertiaryLabelColor))
                 .lineLimit(1)
             Spacer(minLength: 0)
-            Button(DKLocalized("업데이트 확인…"), action: app.checkForUpdates)
-                .font(.system(size: 11))
-                .buttonStyle(.link)
-                .disabled(app.updates.isChecking)
+            if app.updates.isInstalling {
+                Button(DKLocalized("업데이트하는 중…"), action: app.openAvailableUpdate)
+                    .font(.system(size: 11))
+                    .buttonStyle(.link)
+            } else if let release = app.updates.availableRelease {
+                Button(DKFormat("%1$@ 업데이트…", release.version), action: app.openAvailableUpdate)
+                    .font(.system(size: 11))
+                    .buttonStyle(.link)
+                    .disabled(app.updates.isChecking)
+            } else {
+                Button(DKLocalized("업데이트 확인…"), action: app.checkForUpdates)
+                    .font(.system(size: 11))
+                    .buttonStyle(.link)
+                    .disabled(app.updates.isChecking)
+            }
         }
         .padding(.horizontal, 20)
         .frame(height: 38)
