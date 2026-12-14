@@ -311,9 +311,69 @@ public final class TranslationStore {
     }
 
     public func setLanguages(source: TranslationLanguage?, target: TranslationLanguage?) {
+        // A pair picked from the menu replaces the one ⇄ made for its text.
+        swapRestore = nil
+        applyLanguages(source: source, target: target)
+    }
+
+    private func applyLanguages(source: TranslationLanguage?, target: TranslationLanguage?) {
         guard sourceOverride != source || targetOverride != target || direction != .automatic else { return }
         sourceOverride = source; targetOverride = target; direction = .automatic
         languageSelectionChanged()
+    }
+
+    /// The target picked before ⇄, kept while the swapped pair is in use. Like a picked source, the swapped
+    /// pair belongs to the swapped text: a different copy goes back to this target instead of failing
+    /// because the new text is in the language ⇄ made the target.
+    private struct SwapRestore { let target: TranslationLanguage? }
+    private var swapRestore: SwapRestore?
+
+    /// The pair ⇄ flips: what is shown or would be requested now, else the languages picked or last shown.
+    private var swappableLanguages: (source: TranslationLanguage, target: TranslationLanguage)? {
+        let pair = resolveLanguages()
+        guard let source = pair?.source ?? sourceOverride ?? displayedSourceLanguage else { return nil }
+        let target = pair?.target ?? targetOverride ?? displayedTargetLanguage
+            ?? (source == defaultTarget ? .english : defaultTarget)
+        return source == target ? nil : (source, target)
+    }
+
+    /// ⇄ needs a finished result, whose text it flips too, or an empty window, where it flips only the languages.
+    /// While a request runs, after an error or after an edit, flipping only the languages would mislabel the text.
+    public var canSwapLanguages: Bool {
+        guard !isComposing else { return false }
+        if canCopy {
+            // The translation becomes the source, so it must fit as one.
+            guard (resultInsertionText?.count ?? 0) <= configuration.maximumInputLength else { return false }
+        } else if !IncrementalTranslationPlanner.isBlankSource(sourceText) {
+            return false
+        }
+        return swappableLanguages != nil
+    }
+
+    /// ⇄ flips the pair and, with a finished result, the text too: the translation becomes the source.
+    /// An automatic source stays automatic and only the target follows. A plain result (no copied links)
+    /// swaps without a request: the old source is stored as the new source's translation, so the cache
+    /// answers at once and swapping twice returns to the start. An empty window only flips the languages.
+    public func swapLanguages() {
+        guard canSwapLanguages, let pair = swappableLanguages else { return }
+        // Chinese of an undetermined script can be read but not written.
+        let newTarget: TranslationLanguage = pair.source == .chinese ? .traditionalChinese : pair.source
+        let finished = canCopy ? latestResult : nil
+        let newSourceText = finished == nil ? nil : resultInsertionText
+        let restore = swapRestore ?? SwapRestore(target: targetOverride)
+        // When detection would not name the language the result is known to be in (a short or script-neutral
+        // translation), the known language stays fixed for this text; a new copy is detected again.
+        let keepsSource = sourceOverride != nil || newSourceText.map { Self.detectedLanguage(in: $0) != pair.target } == true
+        applyLanguages(source: keepsSource ? pair.target : nil, target: newTarget)
+        swapRestore = restore
+        guard let finished, let newSourceText, !IncrementalTranslationPlanner.isBlankSource(newSourceText) else { return }
+        if finished.markup == nil {
+            saveCache(finished.input, for: cacheKey(input: newSourceText, source: pair.target, target: newTarget))
+        }
+        // Not `invokeCopiedSource`: a swapped fixed source belongs to this text and must not reset to detection.
+        let swapped = CapturedSource(plain: newSourceText)
+        capturedSource = swapped
+        invokeCopied(swapped)
     }
 
     public func setDefaultTarget(_ language: TranslationLanguage?, preferredLanguages: [String] = Locale.preferredLanguages) {
@@ -686,7 +746,7 @@ public final class TranslationStore {
         guard self.direction != direction else { return }
 
         self.direction = direction
-        sourceOverride = nil; targetOverride = nil
+        sourceOverride = nil; targetOverride = nil; swapRestore = nil
         requiresRetranslation = false
         inputVersion &+= 1
         invalidateResultAndWork(.reset)
@@ -812,7 +872,10 @@ public final class TranslationStore {
     /// 새 복사는 구조가 없어도 이전 복사의 링크를 항상 대체한다.
     public func invokeCopiedSource(_ source: CapturedSource) {
         // A source picked for one copy does not carry over to new text: it is detected again.
-        if source.plain != sourceText { sourceOverride = nil }
+        if source.plain != sourceText {
+            sourceOverride = nil
+            if let swapRestore { targetOverride = swapRestore.target; self.swapRestore = nil }
+        }
         capturedSource = source
         invokeCopied(source)
     }
