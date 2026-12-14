@@ -91,6 +91,7 @@ private enum TranslationStoreTests {
         await providerCancellationIsIgnoredWhenProviderStillCompletes()
         await languageChangeCancelsAndUsesTheNewDirection()
         await swapFlipsLanguagesAndText()
+        await swapNeedsAFinishedResultAndStaysWithItsText()
         await ambiguousEnglishUsesConservativeFallback()
         await imeCompositionDoesNotRequestUntilCompositionEnds()
         await duplicateEditorCallbacksDoNotRestartTheRequest()
@@ -252,6 +253,83 @@ private enum TranslationStoreTests {
         fixed.swapLanguages()
         require(fixed.sourceOverride == .japanese && fixed.targetOverride == .english && fixed.sourceText.isEmpty,
                 "an empty window flips only the picked languages")
+    }
+
+    private static func swapNeedsAFinishedResultAndStaysWithItsText() async {
+        struct Failed: Error {}
+        let english = "This application preserves the original paragraph structure."
+        let more = "Another English sentence arrives from a different document."
+        let korean = "이 앱은 원래 문단 구조를 그대로 유지합니다."
+
+        // In flight or failed, flipping only the languages would make the English text its own target.
+        let running = TranslationProbe(), runningStore = makeStore(probe: running, engineReady: true)
+        runningStore.invokeCopiedText(english)
+        let first = await running.nextRequest()
+        require(!runningStore.canSwapLanguages, "no swap while the translation is still coming")
+        runningStore.swapLanguages()
+        let firstCancelled = await running.wasCancelled(first.id)
+        require(runningStore.targetOverride == nil && !firstCancelled, "a refused swap leaves the request alone")
+        await running.fail(first.id, with: Failed())
+        await settle()
+        require(!runningStore.canSwapLanguages, "no swap after an error either")
+
+        // A swapped pair belongs to the swapped text: new text goes back to the languages before it.
+        let probe = TranslationProbe(), store = makeStore(probe: probe, engineReady: true)
+        store.invokeCopiedText(english)
+        await probe.complete((await probe.nextRequest()).id, with: korean)
+        await waitForSuccess(store)
+        store.swapLanguages()
+        await settle()
+        require(store.targetOverride == .english, "the swap targets the old source")
+        store.invokeCopiedSource(CapturedSource(plain: more))
+        let next = await probe.nextRequest()
+        require(next.sourceLanguage == .english && next.targetLanguage == .korean && store.targetOverride == nil,
+                "new English after a swap is translated as before, not refused as English → English")
+
+        let picked = TranslationProbe(), pickedStore = makeStore(probe: picked, engineReady: true)
+        pickedStore.setLanguages(source: .english, target: .japanese)
+        pickedStore.invokeCopiedText(english)
+        await picked.complete((await picked.nextRequest()).id, with: "このアプリは元の段落構造をそのまま保ちます。")
+        await waitForSuccess(pickedStore)
+        pickedStore.swapLanguages()
+        await settle()
+        pickedStore.invokeCopiedSource(CapturedSource(plain: more))
+        let pickedNext = await picked.nextRequest()
+        require(pickedNext.sourceLanguage == .english && pickedNext.targetLanguage == .japanese,
+                "a picked target returns after the swapped text")
+
+        // A target picked from the menu after a swap is the reader's choice and stays.
+        let menu = TranslationProbe(), menuStore = makeStore(probe: menu, engineReady: true)
+        menuStore.invokeCopiedText(english)
+        await menu.complete((await menu.nextRequest()).id, with: korean)
+        await waitForSuccess(menuStore)
+        menuStore.swapLanguages()
+        await settle()
+        menuStore.setLanguages(source: nil, target: .japanese)
+        menuStore.invokeCopiedSource(CapturedSource(plain: more))
+        let menuNext = await menu.nextRequest()
+        require(menuNext.targetLanguage == .japanese && menuStore.targetOverride == .japanese, "a menu pick outlives the swap")
+
+        // The translation becomes the source, so it must fit within the input limit.
+        let long = TranslationProbe()
+        let longStore = TranslationStore(configuration: .init(maximumInputLength: 70, typingDebounce: .zero, requestTimeout: nil),
+                                         engineReady: true, translator: { try await long.translate($0) })
+        longStore.invokeCopiedText(english)
+        await long.complete((await long.nextRequest()).id, with: [korean, korean, korean].joined(separator: " "))
+        await waitForSuccess(longStore)
+        require(!longStore.canSwapLanguages, "a result longer than the input limit cannot become the source")
+
+        // A short result detection cannot name keeps its known language for this text and answers from the cache.
+        let short = TranslationProbe(), shortStore = makeStore(probe: short, engineReady: true)
+        shortStore.setLanguages(source: nil, target: .simplifiedChinese)
+        shortStore.invokeCopiedText(english)
+        await short.complete((await short.nextRequest()).id, with: "你好")
+        await waitForSuccess(shortStore)
+        shortStore.swapLanguages()
+        await settle()
+        let shortRequests = await short.requestCount()
+        require(shortStore.resultText == english && shortRequests == 1 && shortStore.sourceOverride == .simplifiedChinese,
+                "a swapped short result is not detected again into an unsupported language")
     }
 
     private static func providerErrorsShowGuidanceAndRemainRetryable() async {
