@@ -70,6 +70,7 @@ actor TranslationProbe {
 private enum TranslationStoreTests {
     static func runAll() async {
         await multilingualSupport()
+        await newCopyDetectsItsOwnSourceLanguage()
         await IncrementalTranslationTests.runAll()
         await OutputCheckStoreTests.runAll()
         await CodeBlockStoreTests.runAll()
@@ -146,10 +147,21 @@ private enum TranslationStoreTests {
         defaults.set("ko-en", forKey: "translationDirection")
         let probe = TranslationProbe(), store = makeStore(probe: probe, engineReady: true)
         store.loadLanguageSettings(from: defaults, preferredLanguages: ["ko"])
-        require(store.sourceOverride == .korean && store.targetOverride == .english, "legacy direction migrates")
+        require(store.sourceOverride == nil && store.targetOverride == nil && store.defaultTarget == .english,
+                "legacy direction keeps its target but detects the source")
         let restored = makeStore(probe: TranslationProbe(), engineReady: true)
         restored.loadLanguageSettings(from: defaults, preferredLanguages: ["ko"])
-        require(restored.sourceOverride == .korean && restored.defaultTarget == .english, "legacy fixed pair survives restart")
+        require(restored.sourceOverride == nil && restored.defaultTarget == .english, "legacy target survives restart")
+        let saved = "deepk.languages.saved." + UUID().uuidString
+        let savedDefaults = UserDefaults(suiteName: saved)!
+        defer { savedDefaults.removePersistentDomain(forName: saved) }
+        savedDefaults.set(2, forKey: "translationLanguagesVersion")
+        savedDefaults.set("en", forKey: "translationSource.v2")
+        savedDefaults.set("ko", forKey: "translationDefaultTarget.v2")
+        let relaunched = makeStore(probe: TranslationProbe(), engineReady: true)
+        relaunched.loadLanguageSettings(from: savedDefaults, preferredLanguages: ["ko"])
+        require(relaunched.sourceOverride == nil && savedDefaults.string(forKey: "translationSource.v2") == nil,
+                "a source saved by an earlier version does not pin later launches")
         store.setDefaultTarget(.english)
         store.setLanguages(source: nil, target: nil)
         store.invokeCopiedText("This application preserves the original paragraph structure.")
@@ -175,6 +187,29 @@ private enum TranslationStoreTests {
         await waitForSuccess(store)
         require(!store.isRetryingAfterEcho, "script conversion is not an echo")
         require(TranslationLanguage.traditionalChinese.promptName.contains("Taiwan"), "Taiwan instruction is explicit")
+    }
+
+    private static func newCopyDetectsItsOwnSourceLanguage() async {
+        let probe = TranslationProbe(), store = makeStore(probe: probe, engineReady: true)
+        store.invokeCopiedSource(CapturedSource(plain: "東京"))
+        require(store.status == .error(.unsupportedLanguage), "ambiguous text asks for a source")
+        store.setLanguages(source: .japanese, target: nil)
+        store.retry()
+        let picked = await probe.nextRequest()
+        require(picked.sourceLanguage == .japanese, "a picked source applies to the current text")
+        await probe.complete(picked.id, with: "도쿄")
+        await waitForSuccess(store)
+        store.invokeCopiedSource(CapturedSource(plain: "東京"))
+        require(store.sourceOverride == .japanese, "copying the same text again keeps the picked source")
+        store.setLanguages(source: .english, target: nil)
+        let japanese = "Ocean は Mac 用のリアルタイム海面描画アプリです。商用利用・改変・再配布ができます。"
+        store.invokeCopiedSource(CapturedSource(plain: japanese))
+        let next = await probe.nextRequest()
+        require(store.sourceOverride == nil, "a new copy returns the source picker to detection")
+        require(next.sourceLanguage == .japanese && next.targetLanguage == .korean, "a new copy is translated from its own language")
+        require(store.displayedSourceLanguage == .japanese, "the header shows the detected language")
+        await probe.complete(next.id, with: "Ocean은 Mac용 실시간 해수면 렌더링 앱입니다.")
+        await waitForSuccess(store)
     }
 
     private static func providerErrorsShowGuidanceAndRemainRetryable() async {
