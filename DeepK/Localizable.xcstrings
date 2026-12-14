@@ -3713,6 +3713,35 @@
         }
       }
     },
+    "언어 맞바꾸기": {
+      "extractionState": "manual",
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "언어 맞바꾸기"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Swap languages"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "言語を入れ替え"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "交換語言"
+          }
+        }
+      }
+    },
     "연결 실패": {
       "extractionState": "manual",
       "localizations": {

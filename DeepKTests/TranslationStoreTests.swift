@@ -90,6 +90,7 @@ private enum TranslationStoreTests {
         await lateCompletionCannotReplaceNewerResult()
         await providerCancellationIsIgnoredWhenProviderStillCompletes()
         await languageChangeCancelsAndUsesTheNewDirection()
+        await swapFlipsLanguagesAndText()
         await ambiguousEnglishUsesConservativeFallback()
         await imeCompositionDoesNotRequestUntilCompositionEnds()
         await duplicateEditorCallbacksDoNotRestartTheRequest()
@@ -210,6 +211,47 @@ private enum TranslationStoreTests {
         require(store.displayedSourceLanguage == .japanese, "the header shows the detected language")
         await probe.complete(next.id, with: "Ocean은 Mac용 실시간 해수면 렌더링 앱입니다.")
         await waitForSuccess(store)
+    }
+
+    private static func swapFlipsLanguagesAndText() async {
+        let english = "This application preserves the original paragraph structure."
+        let korean = "이 앱은 원래 문단 구조를 그대로 유지합니다."
+        let probe = TranslationProbe(), store = makeStore(probe: probe, engineReady: true)
+        require(!store.canSwapLanguages, "an empty automatic window has no pair to swap")
+        store.invokeCopiedText(english)
+        let request = await probe.nextRequest()
+        await probe.complete(request.id, with: korean)
+        await waitForSuccess(store)
+        require(store.canSwapLanguages, "a finished pair can swap")
+        store.swapLanguages()
+        await settle()
+        require(store.sourceText == korean, "the translation becomes the source")
+        require(store.sourceOverride == nil && store.targetOverride == .english, "an automatic source stays automatic; the target follows")
+        require(store.resultText == english && store.canCopy, "the old source answers at once")
+        require(await probe.requestCount() == 1, "an unedited swap sends no request")
+        store.swapLanguages()
+        await settle()
+        require(store.sourceText == english && store.resultText == korean && store.targetOverride == .korean, "swapping twice returns to the start")
+        require(await probe.requestCount() == 1, "swapping back sends no request either")
+
+        let picked = TranslationProbe(), pickedStore = makeStore(probe: picked, engineReady: true)
+        pickedStore.setLanguages(source: .english, target: .japanese)
+        pickedStore.invokeCopiedText(english)
+        let japanese = await picked.nextRequest()
+        await picked.complete(japanese.id, with: "このアプリは元の段落構造をそのまま保ちます。")
+        await waitForSuccess(pickedStore)
+        pickedStore.swapLanguages()
+        await settle()
+        require(pickedStore.sourceOverride == .japanese && pickedStore.targetOverride == .english,
+                "a picked source flips with the pair instead of returning to detection")
+        let pickedRequests = await picked.requestCount()
+        require(pickedStore.resultText == english && pickedRequests == 1, "a picked pair swaps without a request too")
+
+        let fixed = makeStore(probe: TranslationProbe(), engineReady: true)
+        fixed.setLanguages(source: .english, target: .japanese)
+        fixed.swapLanguages()
+        require(fixed.sourceOverride == .japanese && fixed.targetOverride == .english && fixed.sourceText.isEmpty,
+                "an empty window flips only the picked languages")
     }
 
     private static func providerErrorsShowGuidanceAndRemainRetryable() async {

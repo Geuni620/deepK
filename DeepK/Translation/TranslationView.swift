@@ -13,6 +13,8 @@ struct TranslationView: View {
     @State private var scrollProxy = ResultScrollProxy()
     /// Whether the result pane shows text, parsed once per result for the pane and the footer.
     @State private var presence = ResultTextPresence()
+    @State private var swapFlash = false
+    @State private var swapFlashGeneration = 0
 
     private var store: TranslationStore { model.store }
 
@@ -66,26 +68,28 @@ struct TranslationView: View {
     private func header(expanded: Bool, width: CGFloat) -> some View {
         HStack(spacing: 0) {
             if expanded {
-                HStack {
+                HStack(spacing: 8) {
                     Menu {
                         directionOptions
                     } label: { Text(sourceLanguageTitle) }
-                    .menuStyle(.borderlessButton).fixedSize()
+                    .menuStyle(.borderlessButton).fixedSize().modifier(SwapFlash(on: swapFlash))
+                    if imageLanguages == nil { swapButton }
                     Spacer(minLength: 0)
                 }.padding(.horizontal, TranslationLayout.textInset(expanded: true)).frame(width: (width - 1) / 2)
                 Divider().frame(width: 1)
                 HStack {
                     Menu { targetOptions } label: { Text(targetLanguageTitle) }.menuStyle(.borderlessButton).fixedSize()
+                        .modifier(SwapFlash(on: swapFlash))
                     Spacer(minLength: 8)
                     windowControls(expanded: true)
                 }.padding(.horizontal, TranslationLayout.textInset(expanded: true)).frame(width: (width - 1) / 2)
             } else {
                 HStack(spacing: 10) {
                     Menu { directionOptions } label: { Text(sourceLanguageTitle) }
-                        .menuStyle(.borderlessButton).fixedSize()
-                    Text("→")
+                        .menuStyle(.borderlessButton).fixedSize().modifier(SwapFlash(on: swapFlash))
+                    if imageLanguages == nil { swapButton } else { Text("→") }
                     Menu { targetOptions } label: { Text(targetLanguageTitle) }
-                        .menuStyle(.borderlessButton).fixedSize()
+                        .menuStyle(.borderlessButton).fixedSize().modifier(SwapFlash(on: swapFlash))
                     Spacer(minLength: 4)
                     windowControls(expanded: false)
                 }.padding(.horizontal, TranslationLayout.textInset(expanded: false))
@@ -111,6 +115,25 @@ struct TranslationView: View {
     private var targetLanguageTitle: String {
         if let image = imageLanguages { return image.target.flatMap(TranslationLanguage.init(rawValue:))?.title ?? DKLocalized("번역") }
         return store.targetOverride?.title ?? store.displayedTargetLanguage?.title ?? store.defaultTarget.title
+    }
+
+    /// ⇄ next to the source language: flips the pair (and a finished result's text) in place.
+    private var swapButton: some View {
+        LanguageSwapButton(action: swapLanguages).disabled(!store.canSwapLanguages)
+    }
+
+    /// Both language names turn blue for a moment, so the reader sees what flipped.
+    private func swapLanguages() {
+        store.swapLanguages()
+        store.saveLanguageSettings(to: .standard)
+        swapFlashGeneration &+= 1
+        let generation = swapFlashGeneration
+        withAnimation(.easeOut(duration: 0.12)) { swapFlash = true }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard generation == swapFlashGeneration else { return }
+            withAnimation(.easeOut(duration: 0.3)) { swapFlash = false }
+        }
     }
 
     private func selectLanguages(source: TranslationLanguage?, target: TranslationLanguage?) {
@@ -519,5 +542,40 @@ private extension View {
     /// A tooltip only when there is something to say.
     @ViewBuilder func help(ifPresent text: String?) -> some View {
         if let text { help(text) } else { self }
+    }
+}
+
+/// The language swap: one plain icon, a light background under the pointer, ⌘⇧S while the window is key.
+private struct LanguageSwapButton: View {
+    let action: () -> Void
+    @State private var hovering = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.left.arrow.right")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(hovering && isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                .frame(width: 22, height: 22)
+                .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(hovering && isEnabled ? 0.08 : 0)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(isEnabled ? 1 : 0.4)
+        .onHover { hovering = $0 }
+        .help(DKLocalized("언어 맞바꾸기") + "  ⌘⇧S")
+        .accessibilityLabel(DKLocalized("언어 맞바꾸기"))
+        .keyboardShortcut("s", modifiers: [.command, .shift])
+    }
+}
+
+/// A brief accent tint behind a language name after a swap.
+private struct SwapFlash: ViewModifier {
+    let on: Bool
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 4).padding(.vertical, 1)
+            .background(RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(on ? 0.16 : 0)))
+            .padding(.horizontal, -4).padding(.vertical, -1)
     }
 }

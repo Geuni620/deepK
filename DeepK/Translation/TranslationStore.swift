@@ -316,6 +316,38 @@ public final class TranslationStore {
         languageSelectionChanged()
     }
 
+    /// The pair ⇄ flips: what is shown or would be requested now, else the languages picked or last shown.
+    private var swappableLanguages: (source: TranslationLanguage, target: TranslationLanguage)? {
+        let pair = resolveLanguages()
+        guard let source = pair?.source ?? sourceOverride ?? displayedSourceLanguage else { return nil }
+        let target = pair?.target ?? targetOverride ?? displayedTargetLanguage
+            ?? (source == defaultTarget ? .english : defaultTarget)
+        return source == target ? nil : (source, target)
+    }
+
+    public var canSwapLanguages: Bool { !isComposing && swappableLanguages != nil }
+
+    /// ⇄ flips the pair and, with a finished result, the text too: the translation becomes the source.
+    /// An automatic source stays automatic and only the target follows. A plain result (no copied links)
+    /// swaps without a request: the old source is stored as the new source's translation, so the cache
+    /// answers at once and swapping twice returns to the start. An empty window only flips the languages.
+    public func swapLanguages() {
+        guard !isComposing, let pair = swappableLanguages else { return }
+        // Chinese of an undetermined script can be read but not written.
+        let newTarget: TranslationLanguage = pair.source == .chinese ? .traditionalChinese : pair.source
+        let finished = canCopy ? latestResult : nil
+        let newSourceText = finished == nil ? nil : resultInsertionText
+        setLanguages(source: sourceOverride == nil ? nil : pair.target, target: newTarget)
+        guard let finished, let newSourceText, !IncrementalTranslationPlanner.isBlankSource(newSourceText) else { return }
+        if finished.markup == nil {
+            saveCache(finished.input, for: cacheKey(input: newSourceText, source: pair.target, target: newTarget))
+        }
+        // Not `invokeCopiedSource`: a swapped fixed source belongs to this text and must not reset to detection.
+        let swapped = CapturedSource(plain: newSourceText)
+        capturedSource = swapped
+        invokeCopied(swapped)
+    }
+
     public func setDefaultTarget(_ language: TranslationLanguage?, preferredLanguages: [String] = Locale.preferredLanguages) {
         followsSystemTarget = language == nil
         defaultTarget = language ?? TranslationLanguage.preferred(in: preferredLanguages)
