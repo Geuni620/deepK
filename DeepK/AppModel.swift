@@ -120,6 +120,8 @@ final class AppModel: NSObject, NSWindowDelegate {
     @ObservationIgnored private var requestStarted: TimeInterval?
     @ObservationIgnored private var launched = false
     @ObservationIgnored private var activationObserver: NSObjectProtocol?
+    /// 전체 화면 중에 받은 백그라운드 호출. 전체 화면이 끝나면 번역 창을 보여 준다.
+    @ObservationIgnored private var showAfterFullScreen = false
     @ObservationIgnored private var shortcutMenuItem: NSMenuItem?
     @ObservationIgnored private var shortcutFailureFeedback: String?
     @ObservationIgnored private var briefFeedbackGeneration: UInt64 = 0
@@ -466,6 +468,14 @@ final class AppModel: NSObject, NSWindowDelegate {
             },
             workspaceCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.setSystemAsleep(false) }
+            },
+            // 전체 화면을 나오거나 다른 데스크톱으로 옮기면 Space가 바뀐다.
+            workspaceCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.showDeferredWindow() }
+            },
+            // 앱 자체 전체 화면처럼 Space가 바뀌지 않는 가림은 다른 앱으로 옮길 때 다시 확인한다.
+            workspaceCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.showDeferredWindow() }
             },
         ]
         if shortcutEnabled && !shortcutReady && !UserDefaults.standard.bool(forKey: "shortcutSetupShown") {
@@ -1444,6 +1454,7 @@ final class AppModel: NSObject, NSWindowDelegate {
         // 상시 표시 패널과 설정 창이 macOS의 권한 안내를 가리지 않게 한다.
         // 번역 내용과 원래 앱 정보는 유지해 다시 열었을 때 이어서 사용한다.
         closeSettingsWindow()
+        showAfterFullScreen = false
         window?.orderOut(nil)
     }
 
@@ -1460,6 +1471,8 @@ final class AppModel: NSObject, NSWindowDelegate {
         invocation = nil
         originalApplication = nil
         pendingCopy = nil
+        // 닫은 번역은 전체 화면이 끝난 뒤에도 다시 띄우지 않는다.
+        showAfterFullScreen = false
         #if DEEPK_IMAGE_TRANSLATION || DEEPK_IMAGE_TRANSLATION_POC
         ImagePOCIntegration.shared.cancelImport()
         imageInput.clear()
@@ -1481,9 +1494,28 @@ final class AppModel: NSObject, NSWindowDelegate {
         return false
     }
 
+    /// Space가 바뀐 직후에는 전체 화면을 나오는 애니메이션이 남아 있을 수 있어 조금 뒤 두 번 더 확인한다.
+    private func showDeferredWindow(retries: ArraySlice<Duration> = [.milliseconds(800), .seconds(2)]) {
+        guard showAfterFullScreen else { return }
+        showWindow(activate: false, nearPointer: true)
+        guard showAfterFullScreen, let delay = retries.first else { return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            self?.showDeferredWindow(retries: retries.dropFirst())
+        }
+    }
+
     func showWindow(activate: Bool = true, nearPointer: Bool = false, preview: Bool = false) {
         // A background shortcut may update a minimized window without restoring it.
         if !activate && window?.isMiniaturized == true { return }
+        let pointer = NSEvent.mouseLocation
+        let pointerScreen = NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main
+        // 전체 화면으로 보는 영상·앱 위에는 띄우지 않는다. 번역은 계속하고, 전체 화면이 끝나면 창을 보여 준다.
+        if !activate, FullScreenCover.isActive(on: nearPointer ? pointerScreen : (window?.screen ?? pointerScreen)) {
+            showAfterFullScreen = true
+            return
+        }
+        showAfterFullScreen = false
         let wasVisible = window?.isVisible == true
         if window == nil {
             let panel = TranslationPanel(
@@ -1505,8 +1537,7 @@ final class AppModel: NSObject, NSWindowDelegate {
             hintClaude(.windowShown)
         }
         if nearPointer, let window {
-            let pointer = NSEvent.mouseLocation
-            let screen = NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main
+            let screen = pointerScreen
             // An open window on the pointer's screen stays put so the text being read does not move.
             if !wasVisible || window.screen != screen, let bounds = screen?.visibleFrame {
                 let x = min(max(pointer.x + 16, bounds.minX), max(bounds.minX, bounds.maxX - window.frame.width))

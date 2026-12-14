@@ -261,3 +261,93 @@ final class TranslationPanel: NSWindow {
 
     override func animationResizeTime(_ newFrame: NSRect) -> TimeInterval { 0.25 }
 }
+
+/// 다른 앱이 전체 화면(영상 전체 화면 포함)으로 화면을 덮고 있는지 판단한다.
+/// 그 위에 번역 창을 올리면 보던 영상을 가리므로, 백그라운드 호출은 전체 화면이 끝난 뒤 창을 보여 준다.
+enum FullScreenCover {
+    struct WindowInfo: Equatable {
+        /// CGWindowList 좌표: 주 화면 왼쪽 위가 원점이다.
+        var bounds: CGRect
+        var layer: Int
+        var ownerPID: pid_t
+    }
+
+    /// 맨 앞 앱의 포커스 창. `frame`은 CGWindowList와 같은 좌표(주 화면 왼쪽 위 원점)이다.
+    struct FocusedWindow: Equatable {
+        var fullScreen: Bool
+        var frame: CGRect?
+    }
+
+    /// AppKit 좌표(주 화면 왼쪽 아래 원점)의 화면 영역을 CGWindowList 좌표로 바꾼다. `primaryHeight`는 주 화면 높이다.
+    static func windowListRect(screenFrame: CGRect, primaryHeight: CGFloat) -> CGRect {
+        CGRect(x: screenFrame.minX, y: primaryHeight - screenFrame.maxY, width: screenFrame.width, height: screenFrame.height)
+    }
+
+    static func covers(screenFrame: CGRect, primaryHeight: CGFloat, windows: [WindowInfo], excluding pid: pid_t) -> Bool {
+        let target = windowListRect(screenFrame: screenFrame, primaryHeight: primaryHeight)
+        return windows.contains { window in
+            window.layer == 0 && window.ownerPID != pid
+                && abs(window.bounds.minX - target.minX) <= 1 && abs(window.bounds.minY - target.minY) <= 1
+                && abs(window.bounds.width - target.width) <= 1 && abs(window.bounds.height - target.height) <= 1
+        }
+    }
+
+    /// 맨 앞 앱의 포커스 창은 자기가 있는 화면에 대해서만 답한다. 다른 화면이면 nil을 돌려 창 목록으로 판단하게 한다.
+    static func focusedWindowAnswer(_ focused: FocusedWindow, screenFrame: CGRect, primaryHeight: CGFloat) -> Bool? {
+        guard let frame = focused.frame else { return focused.fullScreen }
+        let target = windowListRect(screenFrame: screenFrame, primaryHeight: primaryHeight)
+        return target.contains(CGPoint(x: frame.midX, y: frame.midY)) ? focused.fullScreen : nil
+    }
+
+    /// 창이 뜰 화면이 전체 화면으로 덮여 있으면 true. 손쉬운 사용 권한이 있고 맨 앞 앱의 창이 그 화면에 있으면
+    /// macOS가 알려 주는 전체 화면 상태를 쓰고, 그 밖에는 화면 전체를 덮는 다른 앱의 창이 있는지로 판단한다.
+    @MainActor static func isActive(on screen: NSScreen?) -> Bool {
+        if AXIsProcessTrusted(), let screen, let primary = NSScreen.screens.first,
+           let frontmost = NSWorkspace.shared.frontmostApplication,
+           frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+           let focused = focusedWindow(frontmost.processIdentifier),
+           let answer = focusedWindowAnswer(focused, screenFrame: screen.frame, primaryHeight: primary.frame.height) {
+            return answer
+        }
+        return windowCovers(screen)
+    }
+
+    private static func focusedWindow(_ pid: pid_t) -> FocusedWindow? {
+        let application = AXUIElementCreateApplication(pid)
+        // 응답하지 않는 앱 때문에 메인 스레드가 오래 멈추지 않게 한다. 시간 제한은 요소마다 따로 건다.
+        AXUIElementSetMessagingTimeout(application, 0.25)
+        guard let value = attribute(application, kAXFocusedWindowAttribute),
+              CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        let window = value as! AXUIElement
+        AXUIElementSetMessagingTimeout(window, 0.25)
+        guard let fullScreen = attribute(window, "AXFullScreen") as? Bool else { return nil }
+        var origin = CGPoint.zero, size = CGSize.zero
+        guard let position = attribute(window, kAXPositionAttribute), CFGetTypeID(position) == AXValueGetTypeID(),
+              AXValueGetValue(position as! AXValue, .cgPoint, &origin),
+              let extent = attribute(window, kAXSizeAttribute), CFGetTypeID(extent) == AXValueGetTypeID(),
+              AXValueGetValue(extent as! AXValue, .cgSize, &size) else {
+            return FocusedWindow(fullScreen: fullScreen, frame: nil)
+        }
+        return FocusedWindow(fullScreen: fullScreen, frame: CGRect(origin: origin, size: size))
+    }
+
+    private static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+    }
+
+    @MainActor private static func windowCovers(_ screen: NSScreen?) -> Bool {
+        guard let screen, let primary = NSScreen.screens.first,
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return false }
+        let windows = list.compactMap { info -> WindowInfo? in
+            guard let layer = info[kCGWindowLayer as String] as? Int,
+                  let pid = info[kCGWindowOwnerPID as String] as? pid_t,
+                  let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return nil }
+            return WindowInfo(bounds: rect, layer: layer, ownerPID: pid)
+        }
+        return covers(screenFrame: screen.frame, primaryHeight: primary.frame.height,
+                      windows: windows, excluding: ProcessInfo.processInfo.processIdentifier)
+    }
+}
