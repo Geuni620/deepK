@@ -80,7 +80,7 @@ struct FinalSettingsView: View {
             Text(DKLocalized("공유 Codex 로그인도 해제됩니다. 다른 Codex 앱에서 다시 로그인해야 할 수 있습니다. deepK만 끊으려면 연결 해제를 사용하세요."))
         }
         .alert(item: $installInstructionsProvider) { provider in
-            if provider == .codex {
+            if provider == .codex || provider == .gemini {
                 // 설치나 경로 지정 뒤 바로 다시 탐색할 수 있게 한다.
                 Alert(
                     title: Text(DKFormat("%1$@ 설치 방법", provider.title)),
@@ -105,7 +105,7 @@ struct FinalSettingsView: View {
             tabBar
             Divider()
 
-            ScrollView(.vertical, showsIndicators: false) {
+            ScrollView(.vertical, showsIndicators: true) {
                 Group {
                     switch tab {
                     case .general:
@@ -513,6 +513,13 @@ struct FinalSettingsView: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .help(info.path)
+                    } else if provider == .gemini, let info = app.geminiExecutableInfo {
+                        Text(geminiExecutableText(info))
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color(nsColor: .tertiaryLabelColor))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(info.path)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -734,6 +741,13 @@ struct FinalSettingsView: View {
         return parts.joined(separator: " · ")
     }
 
+    private func geminiExecutableText(_ info: GeminiTranslationClient.ExecutableInfo) -> String {
+        var parts = [DKFormat("실행 파일: %1$@", info.displayPath)]
+        if let version = info.version { parts.append(version) }
+        if info.isNewerThanTested { parts.append(DKLocalized("검증 범위보다 새 버전")) }
+        return parts.joined(separator: " · ")
+    }
+
     private func installInstructions(for provider: TranslationProvider) -> String {
         switch provider {
         case .codex:
@@ -747,6 +761,8 @@ struct FinalSettingsView: View {
             """
         case .claude:
             DKFormat("Claude Code를 설치하고 scripts/setup-claude.sh%1$@로 앱 전용 CLI를 준비한 뒤 연결 확인을 눌러 주세요.", AppIdentity.bundleIdentifier == "com.deepk.app" ? " --installed" : "")
+        case .gemini:
+            DKFormat("Google Antigravity CLI(agy) %1$@ 이상이 필요합니다. antigravity.google에서 설치하고 터미널에서 agy login으로 Google 계정에 로그인한 뒤 연결 확인을 눌러 주세요.\n\n찾는 순서: 지정 경로 → AGY_EXECUTABLE·ANTIGRAVITY_CLI_PATH → ~/.local/bin·Homebrew·/usr/local/bin·Antigravity 앱 → PATH. 같은 단계에서는 가장 높은 버전을 씁니다.\n\n경로 지정: defaults write %2$@ geminiExecutablePath -string <경로>\n지정 해제: defaults delete %2$@ geminiExecutablePath", GeminiTranslationClient.minimumCLIVersion, AppIdentity.bundleIdentifier)
         }
     }
 
@@ -808,9 +824,12 @@ struct FinalSettingsView: View {
         if let fixed = provider.fixedModels {
             return fixed
         }
-        return app.models.map {
-            TranslationModelOption(id: $0.id, model: $0.model, displayName: $0.displayName)
+        if provider == .codex {
+            return app.models.map {
+                TranslationModelOption(id: $0.id, model: $0.model, displayName: $0.displayName)
+            }
         }
+        return []
     }
 
     private var versionText: String {

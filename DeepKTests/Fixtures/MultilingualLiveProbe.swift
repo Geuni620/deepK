@@ -13,7 +13,7 @@ import Foundation
             print("Usage: MultilingualLiveProbe --live <synthetic-corpus.json> <result.json>"); return
         }
         let providers = CommandLine.arguments.count == 5 ? [CommandLine.arguments[4]] : ["codex", "claude"]
-        guard providers.allSatisfy({ ["codex", "claude"].contains($0) }) else { throw NSError(domain: "deepk-provider", code: 1) }
+        guard providers.allSatisfy({ ["codex", "claude", "gemini"].contains($0) }) else { throw NSError(domain: "deepk-provider", code: 1) }
         let corpus = try JSONDecoder().decode(Corpus.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
         let destination = URL(fileURLWithPath: CommandLine.arguments[3])
         let names = ["ko":"Korean (한국어)", "en":"English", "ja":"Japanese",
@@ -25,6 +25,7 @@ import Foundation
                           ("zh-Hant","zh-Hans"),("zh-Hans","zh-Hant")]
         let codex = CodexTranslationClient(configuration: .init(prewarmEnabled: false))
         let claude = ClaudeTranslationClient(configuration: .init(transport: .streamOnDemand))
+        let gemini = GeminiTranslationClient(configuration: .init(prewarmEnabled: false))
         var results: [Result] = []
         for provider in providers {
             var stopped = false
@@ -35,13 +36,19 @@ import Foundation
                         throw NSError(domain: "deepk-corpus", code: 1)
                     }
                     let start = ContinuousClock.now
-                    let model = provider == "codex" ? TranslationProvider.codex.defaultModel : TranslationProvider.claude.defaultModel
+                    let model = switch provider {
+                    case "codex": TranslationProvider.codex.defaultModel
+                    case "claude": TranslationProvider.claude.defaultModel
+                    default: TranslationProvider.gemini.defaultModel
+                    }
                     do {
                         let output: String
                         if provider == "codex" {
                             output = try await codex.translate(text: input, source: sourceName, target: targetName, model: model)
-                        } else {
+                        } else if provider == "claude" {
                             output = try await claude.translate(text: input, source: sourceName, target: targetName, model: model)
+                        } else {
+                            output = try await gemini.translate(text: input, source: sourceName, target: targetName, model: model)
                         }
                         let duration = start.duration(to: .now).components
                         var failures = sample.numbers.filter { !output.contains($0) }.map { "missing number: " + $0 }
@@ -65,6 +72,6 @@ import Foundation
                 }
             }
         }
-        await codex.disconnect(); await claude.disconnect()
+        await codex.disconnect(); await claude.disconnect(); await gemini.disconnect()
     }
 }

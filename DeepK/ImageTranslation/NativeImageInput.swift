@@ -336,6 +336,15 @@ struct NativeImageTranslator {
             default: return "Claude 번역 요청을 완료하지 못했습니다. 원본 이미지는 유지했습니다."
             }
         }
+        if let gemini = error as? GeminiTranslationClient.ClientError {
+            switch gemini {
+            case .authenticationRequired: return "Gemini Google 계정 로그인이 필요합니다. 설정에서 연결을 확인해 주세요."
+            case .modelUnavailable: return "선택한 Gemini 모델을 사용할 수 없습니다. 설정에서 모델을 확인해 주세요."
+            case .timeout: return "Gemini 응답 시간이 초과됐습니다. 인식한 글자를 확인하고 다시 시도해 주세요."
+            case .executableNotFound, .configuredExecutableInvalid, .executableUnsupported: return "Antigravity CLI(agy) 실행 경로와 지원 버전을 설정에서 확인해 주세요."
+            default: return "Gemini 번역 요청을 완료하지 못했습니다. 원본 이미지는 유지했습니다."
+            }
+        }
         return "이미지 처리 중 오류가 발생했습니다. 더 크게 읽을 영역을 골라 다시 시도해 주세요."
     }
 }

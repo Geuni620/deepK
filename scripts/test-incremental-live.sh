@@ -22,5 +22,6 @@ swiftc "$PROJECT_ROOT/DeepK/Localization.swift" -swift-version 6 -warnings-as-er
   "$PROJECT_ROOT/DeepK/Translation/CodexTranslationClient.swift" \
   "$PROJECT_ROOT/DeepK/Translation/TranslationLiteralPlan.swift" \
   "$PROJECT_ROOT/DeepK/Translation/ClaudeTranslationClient.swift" \
+  "$PROJECT_ROOT/DeepK/Translation/GeminiTranslationClient.swift" \
   "$PROJECT_ROOT/DeepKTests/Fixtures/IncrementalTranslationSmoke.swift" -o "$TEST_DIR/smoke"
 "$TEST_DIR/smoke" --synthetic-fixture

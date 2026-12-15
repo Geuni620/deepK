@@ -3,17 +3,25 @@ import Foundation
 enum TranslationProvider: String, CaseIterable, Identifiable, Sendable {
     case codex
     case claude
+    case gemini
 
     var id: String { rawValue }
-    var title: String { self == .codex ? "Codex" : "Claude Code" }
+    var title: String {
+        switch self {
+        case .codex: "Codex"
+        case .claude: "Claude Code"
+        case .gemini: "Gemini"
+        }
+    }
     var defaultModel: String {
         switch self {
         case .codex: "gpt-5.6-luna"
         case .claude: Self.claudeModels[0].model
+        case .gemini: "gemini-4-hydrogen-low"
         }
     }
     /// 앱이 직접 관리하는 고정 선택지이며 첫 항목이 기본 모델이다. Claude Code CLI에는
-    /// 무비용 모델 목록 명령이 없다. Codex는 연결한 계정의 목록을 쓰므로 nil이다.
+    /// 무비용 모델 목록 명령이 없다. Codex와 Gemini(Antigravity CLI)는 연결한 계정의 목록을 쓰므로 nil이다.
     var fixedModels: [TranslationModelOption]? {
         self == .claude ? Self.claudeModels : nil
     }
@@ -75,7 +83,14 @@ struct TranslationSelection: Equatable, Sendable {
     let provider: TranslationProvider
     let model: String
 
-    var cacheContext: String { "\(provider == .claude ? "v5" : "v1")|\(provider.rawValue)|\(model)" }
+    var cacheContext: String {
+        let version = switch provider {
+        case .codex: "v1"
+        case .claude: "v5"
+        case .gemini: "v1"
+        }
+        return "\(version)|\(provider.rawValue)|\(model)"
+    }
 
     var label: String { "\(provider.title) · \(model)" }
 

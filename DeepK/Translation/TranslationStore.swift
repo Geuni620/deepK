@@ -1049,6 +1049,11 @@ public final class TranslationStore {
     /// The request identity and document generation also reject late callbacks.
     /// A snapshot shows with Han already read as Hangul; a first answer that echoes the source is
     /// abandoned at once and requested again.
+    public func resetStreamingText(for request: TranslationRequest) {
+        guard accepts(request) else { return }
+        clearStreamingText()
+    }
+
     public func receivePartialText(_ text: String, for request: TranslationRequest) {
         guard accepts(request), !text.isEmpty,
               text.utf8.count <= configuration.maximumResultBytes,
