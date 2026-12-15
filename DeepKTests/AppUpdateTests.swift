@@ -321,6 +321,9 @@ struct AppUpdateTests {
         precondition(defaults.string(forKey: "updateSkippedVersion") == nil)
 
         controller.skip(controller.availableRelease!)
+        precondition(controller.availableRelease?.version == AppVersion("0.2.1")
+                     && defaults.string(forKey: "updateAvailableTag") == "v0.2.1",
+                     "skipping keeps the release offered from the menu in the running app")
 
         // Relaunching, online or offline, no longer announces the skipped version.
         let reopened = makeController(defaults, clock: clock, fetcher: fetcher)
@@ -329,6 +332,8 @@ struct AppUpdateTests {
         precondition(relaunch == .checked && notices == 1, "a skipped version must not be announced on launch")
         let offline = makeController(defaults, clock: clock, fetcher: fetcher)
         offline.onUpdateAvailable = { _ in notices += 1; return true }
+        precondition(offline.availableRelease?.version == AppVersion("0.2.1"),
+                     "a skipped release is still offered from the menu when reopened offline")
         await fetcher.set(failing: true)
         let offlineLaunch = await offline.check(trigger: .launch)
         precondition(offlineLaunch == .failed && notices == 1, "a cached skipped version must not be announced either")
