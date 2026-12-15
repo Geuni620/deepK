@@ -9,8 +9,8 @@ import Darwin
 public actor GeminiTranslationClient {
     /// 자동 탐색에서 허용하는 가장 낮은 Antigravity CLI(`agy`) 버전이다.
     /// `acp --stdio`, `--disable-telemetry`, `--include-default-customizations=false`,
-    /// `--sandbox`, `session/new`, `session/set_model`, `session/prompt`,
-    /// `session/cancel`, `session/close`를 확인한 기준이다.
+    /// `--sandbox`, `--app-data-dir`, `--log-file`, `session/new`, `session/set_mode`,
+    /// `session/set_model`, `session/prompt`, `session/cancel`, `session/close`를 확인한 기준이다.
     public static let minimumCLIVersion = "1.5.0"
     /// 프로토콜과 격리 옵션을 직접 검증한 버전이다. 더 높아도 막지 않고 설정에 표시만 한다.
     public static let testedCLIVersion = "1.5.29"
@@ -256,7 +256,7 @@ public actor GeminiTranslationClient {
         var integerValue: Int64? {
             switch self {
             case let .integer(value): value
-            case let .number(value) where value.rounded() == value: Int64(value)
+            case let .number(value): Int64(exactly: value)
             default: nil
             }
         }
@@ -370,12 +370,14 @@ public actor GeminiTranslationClient {
     private struct SessionDiscovery: Sendable {
         let session: PreparedSession
         let models: [Model]
-        let tierName: String?
+        let tierName: String
     }
 
     private typealias ResponseContinuation = CheckedContinuation<JSONValue, Error>
 
     private static let loginRequiredMessage = "터미널에서 agy login으로 Google 계정에 로그인한 뒤 연결 확인을 눌러 주세요. API 키로는 번역하지 않습니다."
+    private static let appDataDirPrefix = "deepk-translation-"
+    private static let earlyResponseLimit = 64
 
     private let configuration: Configuration
     private let executableResolver: ExecutableResolver
@@ -393,11 +395,19 @@ public actor GeminiTranslationClient {
     private var stderrCollector: StderrCollector?
     private var stderrTask: Task<Void, Never>?
     private var isolatedWorkingDirectory: URL?
+    private var isolatedAppDataDirectory: URL?
     private var pendingResponses: [String: ResponseContinuation] = [:]
+    private var inFlightRequestIDs = Set<String>()
+    private var cancelledSessionNewRequestIDs = Set<String>()
     private var earlyResponses: [String: Result<JSONValue, ClientError>] = [:]
+    private var earlyResponseOrder: [String] = []
     private var pendingAuthFailure: ClientError?
+    private var terminalError: ClientError?
+    private var streamClosed = false
+    private var activeSessionIDs = Set<String>()
     private var sessionChunks: [String: String] = [:]
     private var sessionStreamHandlers: [String: @Sendable (String) -> Void] = [:]
+    private var sessionResetHandlers: [String: @Sendable () -> Void] = [:]
     private var sessionToolViolations: [String: String] = [:]
     private var requestCounter = 0
     private var didInitialize = false
@@ -421,7 +431,7 @@ public actor GeminiTranslationClient {
     private var activeTranslations = 0
 
     public init(configuration: Configuration = Configuration()) {
-        let environment = Self.baseEnvironment(for: configuration)
+        let environment = Self.launchEnvironment(for: configuration)
         self.init(
             configuration: configuration,
             executableResolver: ExecutableResolver(inputs: .live(
@@ -486,7 +496,7 @@ public actor GeminiTranslationClient {
         }
     }
 
-    /// Antigravity ACP 서버를 유지하며 Google 계정 로그인 상태와 Gemini 모델 목록을 확인한다.
+    /// Antigravity ACP 서버를 유지하며 Google 계정 구독 상태와 Gemini 모델 목록을 확인한다.
     public func connect(forceRefresh: Bool = false) async throws {
         if !forceRefresh, didInitialize, accountLabel != nil, cachedModels != nil {
             return
@@ -501,23 +511,31 @@ public actor GeminiTranslationClient {
         }
 
         try await startIfNeeded()
+        let generation = transportGeneration
 
         do {
-            let generation = transportGeneration
             let discovery = try await openSessionAndDiscoverModels(generation: generation)
-            accountLabel = discovery.tierName ?? "Google 계정"
+            guard generation == transportGeneration else {
+                await closeSession(sessionID: discovery.session.id, generation: generation)
+                throw ClientError.notConnected
+            }
+            accountLabel = discovery.tierName
             cachedModels = discovery.models
             modelsCachedAt = DispatchTime.now().uptimeNanoseconds
 
-            if configuration.prewarmEnabled, !systemAsleep {
+            // 실제로 대기 세션을 요청한 경우(`prewarmModel != nil`)에만 탐색 세션을 유지한다.
+            if configuration.prewarmEnabled, !systemAsleep, let targetModel = prewarmModel {
                 discardPreparedSession()
-                let targetModel = prewarmModel ?? Self.defaultModel
                 var session = discovery.session
                 if let matched = discovery.models.first(where: { $0.model == targetModel }),
                    session.model != matched.model
                 {
-                    try await setSessionModel(sessionID: session.id, model: matched.model)
+                    try await setSessionModel(sessionID: session.id, model: matched.model, generation: generation)
                     session.model = matched.model
+                }
+                guard generation == transportGeneration else {
+                    await closeSession(sessionID: session.id, generation: generation)
+                    throw ClientError.notConnected
                 }
                 preparedSession = session
                 lastPrewarmActivity = prewarmClock.now
@@ -526,7 +544,9 @@ public actor GeminiTranslationClient {
                 await closeSession(sessionID: discovery.session.id, generation: generation)
             }
         } catch {
-            disconnect()
+            if !(error is CancellationError), generation == transportGeneration, activeTranslations == 0 {
+                resetTransport(clearPrewarmTarget: false)
+            }
             throw error
         }
     }
@@ -549,6 +569,7 @@ public actor GeminiTranslationClient {
         model: String,
         inlineMarkup: Bool = false,
         imageRegionMarkup: Bool = false,
+        onStreamingReset: (@Sendable () -> Void)? = nil,
         onPartialText: (@Sendable (String) -> Void)? = nil
     ) async throws -> String {
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -574,50 +595,70 @@ public actor GeminiTranslationClient {
         try await connect()
         try Task.checkCancellation()
 
-        let availableModels = try await listModels()
-        let selectedModel = try selectModel(trimmedModel, from: availableModels)
         let generation = transportGeneration
-
         if let task = preparationTask {
             try await Self.waitForTask(task)
         }
         try Task.checkCancellation()
         guard generation == transportGeneration else { throw ClientError.notConnected }
 
+        // 유효한 대기 세션이 있으면 30초 모델 캐시 TTL 때문에 600초 대기 세션을 버리지 않는다.
         let claimed = claimPreparedSession(generation: generation)
         let preparedAgeMs = claimed.map { session in
             let d = session.createdAt.duration(to: prewarmClock.now).components
             return Double(d.seconds) * 1000 + Double(d.attoseconds) / 1_000_000_000_000_000
         }
 
+        let availableModels: [Model]
         var session: PreparedSession
         if let claimed {
+            availableModels = cachedModels ?? Self.fallbackModels
             session = claimed
         } else {
             let discovery = try await openSessionAndDiscoverModels(generation: generation)
+            accountLabel = discovery.tierName
+            cachedModels = discovery.models
+            modelsCachedAt = DispatchTime.now().uptimeNanoseconds
+            availableModels = discovery.models
             session = discovery.session
         }
         let sessionID = session.id
 
+        var shouldCloseSynchronouslyOnCancel = false
         defer {
+            activeSessionIDs.remove(sessionID)
             sessionChunks.removeValue(forKey: sessionID)
             sessionStreamHandlers.removeValue(forKey: sessionID)
+            sessionResetHandlers.removeValue(forKey: sessionID)
             sessionToolViolations.removeValue(forKey: sessionID)
+            let closeFirstAfterCancel = shouldCloseSynchronouslyOnCancel
             Task { [weak self] in
+                if closeFirstAfterCancel {
+                    await self?.cancelSession(sessionID: sessionID, generation: generation)
+                }
                 await self?.closeSession(sessionID: sessionID, generation: generation)
             }
         }
 
+        let selectedModel = try selectModel(trimmedModel, from: availableModels)
+
+        try Task.checkCancellation()
+        guard generation == transportGeneration, !systemAsleep else { throw CancellationError() }
+
         if session.model != selectedModel.model {
-            try await setSessionModel(sessionID: sessionID, model: selectedModel.model)
+            try await setSessionModel(sessionID: sessionID, model: selectedModel.model, generation: generation)
             session.model = selectedModel.model
         }
 
         try Task.checkCancellation()
         guard generation == transportGeneration, !systemAsleep else { throw CancellationError() }
 
+        activeSessionIDs.insert(sessionID)
         sessionChunks[sessionID] = ""
         sessionToolViolations.removeValue(forKey: sessionID)
+        if let onStreamingReset {
+            sessionResetHandlers[sessionID] = onStreamingReset
+        }
         if let onPartialText {
             sessionStreamHandlers[sessionID] = onPartialText
         }
@@ -645,7 +686,8 @@ public actor GeminiTranslationClient {
                             ])
                         ])
                     ]),
-                    timeout: configuration.translationTimeout
+                    timeout: configuration.translationTimeout,
+                    expectedGeneration: generation
                 )
             }, onCancel: {
                 Task { [weak self] in
@@ -653,8 +695,27 @@ public actor GeminiTranslationClient {
                 }
             })
         } catch is CancellationError {
+            if let violation = sessionToolViolations[sessionID] {
+                throw ClientError.toolsEnabled(violation)
+            }
+            shouldCloseSynchronouslyOnCancel = true
             throw CancellationError()
+        } catch let error as ClientError {
+            if let violation = sessionToolViolations[sessionID] {
+                throw ClientError.toolsEnabled(violation)
+            }
+            if case .timeout = error {
+                cancelSession(sessionID: sessionID, generation: generation)
+            }
+            if isAuthenticationError(error) {
+                invalidateDiscoveryCache()
+                throw ClientError.authenticationRequired(Self.loginRequiredMessage)
+            }
+            throw error
         } catch {
+            if let violation = sessionToolViolations[sessionID] {
+                throw ClientError.toolsEnabled(violation)
+            }
             if isAuthenticationError(error) {
                 invalidateDiscoveryCache()
                 throw ClientError.authenticationRequired(Self.loginRequiredMessage)
@@ -689,9 +750,15 @@ public actor GeminiTranslationClient {
     }
 
     public func disconnect() {
+        resetTransport(clearPrewarmTarget: true)
+    }
+
+    private func resetTransport(clearPrewarmTarget: Bool) {
         invalidatePrewarm()
-        prewarmModel = nil
-        lastPrewarmActivity = nil
+        if clearPrewarmTarget {
+            prewarmModel = nil
+            lastPrewarmActivity = nil
+        }
         transportGeneration &+= 1
         startTask?.cancel()
         startTask = nil
@@ -699,11 +766,18 @@ public actor GeminiTranslationClient {
         let runningProcess = process
         process = nil
         didInitialize = false
+        streamClosed = true
         pendingAuthFailure = nil
+        terminalError = nil
         invalidateDiscoveryCache()
+        inFlightRequestIDs.removeAll()
+        cancelledSessionNewRequestIDs.removeAll()
         earlyResponses.removeAll()
+        earlyResponseOrder.removeAll()
+        activeSessionIDs.removeAll()
         sessionChunks.removeAll()
         sessionStreamHandlers.removeAll()
+        sessionResetHandlers.removeAll()
         sessionToolViolations.removeAll()
 
         let continuations = pendingResponses.values
@@ -734,10 +808,18 @@ public actor GeminiTranslationClient {
             }
         }
 
+        cleanupIsolatedDirectories()
+    }
+
+    private func cleanupIsolatedDirectories() {
         if let isolatedWorkingDirectory {
             try? FileManager.default.removeItem(at: isolatedWorkingDirectory)
         }
         isolatedWorkingDirectory = nil
+        if let isolatedAppDataDirectory {
+            try? FileManager.default.removeItem(at: isolatedAppDataDirectory)
+        }
+        isolatedAppDataDirectory = nil
     }
 
     // MARK: - Prewarm
@@ -781,7 +863,7 @@ public actor GeminiTranslationClient {
             if let matched = discovery.models.first(where: { $0.model == model }),
                session.model != matched.model
             {
-                try await setSessionModel(sessionID: session.id, model: matched.model)
+                try await setSessionModel(sessionID: session.id, model: matched.model, generation: generation)
                 session.model = matched.model
             }
             guard !Task.isCancelled, epoch == prewarmEpoch, generation == transportGeneration,
@@ -871,13 +953,13 @@ public actor GeminiTranslationClient {
     }
 
     private func startIfNeeded() async throws {
-        if didInitialize { return }
+        if didInitialize, !streamClosed, process != nil { return }
         let task: Task<Void, Error>
         if let startTask {
             task = startTask
         } else {
             if process != nil {
-                disconnect()
+                resetTransport(clearPrewarmTarget: false)
                 throw ClientError.notConnected
             }
             let id = UUID()
@@ -927,6 +1009,21 @@ public actor GeminiTranslationClient {
         }
     }
 
+    private static func sweepStaleAppDataDirectories(in geminiRoot: URL) {
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: geminiRoot,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        let cutoff = Date().addingTimeInterval(-3600)
+        for url in entries where url.lastPathComponent.hasPrefix(appDataDirPrefix) {
+            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if modified < cutoff {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+    }
+
     private func performStart(id: UUID) async throws {
         defer {
             if startTaskID == id {
@@ -941,7 +1038,28 @@ public actor GeminiTranslationClient {
 
         let tempDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("deepK-gemini-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDirectory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: tempDirectory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        let logFileURL = tempDirectory.appendingPathComponent("acp.log")
+
+        var childEnv = Self.launchEnvironment(for: configuration)
+        let homePath = childEnv["HOME"] ?? NSHomeDirectory()
+        let geminiRoot = URL(fileURLWithPath: homePath, isDirectory: true).appendingPathComponent(".gemini", isDirectory: true)
+        Self.sweepStaleAppDataDirectories(in: geminiRoot)
+        let appDataDirName = "\(Self.appDataDirPrefix)\(UUID().uuidString)"
+        let appDataDirURL = geminiRoot.appendingPathComponent(appDataDirName, isDirectory: true)
+        // 사용자 `~/.gemini/antigravity-cli`의 설정·MCP·훅·대화 이력 저장소와 분리한다.
+        // 실제 `agy`만 이 디렉터리를 쓰며, 테스트 래퍼 실행 시에는 홈에 빈 디렉터리를 남기지 않도록 생성은 선택적이다.
+        if configuration.executableURL == nil {
+            try? FileManager.default.createDirectory(
+                at: appDataDirURL,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        }
 
         let stdinPipe = Pipe()
         let stdoutPipe = Pipe()
@@ -955,10 +1073,11 @@ public actor GeminiTranslationClient {
             "--stdio",
             "--disable-telemetry",
             "--include-default-customizations=false",
-            "--sandbox"
+            "--sandbox",
+            "--app-data-dir", appDataDirName,
+            "--log-file", logFileURL.path
         ]
         child.currentDirectoryURL = tempDirectory
-        var childEnv = Self.launchEnvironment(for: configuration)
         let binDir = launchTarget.executableURL.deletingLastPathComponent().path
         if !binDir.isEmpty {
             let entries = (childEnv["PATH"] ?? "").split(separator: ":").map(String.init)
@@ -974,7 +1093,10 @@ public actor GeminiTranslationClient {
         let generation = transportGeneration &+ 1
         transportGeneration = generation
         pendingAuthFailure = nil
+        terminalError = nil
+        streamClosed = false
         isolatedWorkingDirectory = tempDirectory
+        isolatedAppDataDirectory = configuration.executableURL == nil ? appDataDirURL : nil
 
         child.terminationHandler = { [weak self] finished in
             let status = finished.terminationStatus
@@ -984,8 +1106,7 @@ public actor GeminiTranslationClient {
         do {
             try child.run()
         } catch {
-            try? FileManager.default.removeItem(at: tempDirectory)
-            isolatedWorkingDirectory = nil
+            cleanupIsolatedDirectories()
             throw ClientError.processStartFailed(error.localizedDescription)
         }
 
@@ -1017,17 +1138,25 @@ public actor GeminiTranslationClient {
                         "version": .string(configuration.clientVersion)
                     ])
                 ]),
-                timeout: configuration.requestTimeout
+                timeout: configuration.requestTimeout,
+                expectedGeneration: generation
             )
+            guard startTaskID == id, generation == transportGeneration, !streamClosed else {
+                throw ClientError.notConnected
+            }
             didInitialize = true
         } catch {
-            disconnect()
+            if startTaskID == id || generation == transportGeneration {
+                resetTransport(clearPrewarmTarget: false)
+            }
             throw error
         }
     }
 
     private func openSessionAndDiscoverModels(generation: UInt64) async throws -> SessionDiscovery {
-        guard let workingDirectory = isolatedWorkingDirectory else {
+        guard let workingDirectory = isolatedWorkingDirectory,
+              generation == transportGeneration
+        else {
             throw ClientError.notConnected
         }
         let createdAt = prewarmClock.now
@@ -1039,7 +1168,9 @@ public actor GeminiTranslationClient {
                     "cwd": .string(workingDirectory.path),
                     "mcpServers": .array([])
                 ]),
-                timeout: configuration.requestTimeout
+                timeout: configuration.requestTimeout,
+                expectedGeneration: generation,
+                closeReturnedSessionIfCancelled: true
             )
         } catch {
             if isAuthenticationError(error) {
@@ -1055,10 +1186,35 @@ public actor GeminiTranslationClient {
             throw ClientError.malformedResponse("session/new did not return a sessionId")
         }
 
+        // 구독 전용 보장: `_meta.antigravity.tier`가 없거나 PAYGO/API 과금 티어면 즉시 차단한다.
+        guard let tierName = Self.validatedSubscriptionTier(from: object) else {
+            await closeSession(sessionID: sessionID, generation: generation)
+            throw ClientError.authenticationRequired(Self.loginRequiredMessage)
+        }
+
+        // 자동 승인 모드(`auto`/`accept-edits`)로 열린 경우 안전 모드(`default`)로 강제 전환한다.
+        if let currentMode = object["modes"]?.objectValue?["currentModeId"]?.stringValue,
+           currentMode != "default", currentMode != "plan"
+        {
+            do {
+                _ = try await request(
+                    method: "session/set_mode",
+                    params: .object([
+                        "sessionId": .string(sessionID),
+                        "modeId": .string("default")
+                    ]),
+                    timeout: configuration.requestTimeout,
+                    expectedGeneration: generation
+                )
+            } catch {
+                await closeSession(sessionID: sessionID, generation: generation)
+                throw ClientError.toolsEnabled("자동 승인 모드(\(currentMode))를 비활성화하지 못했습니다.")
+            }
+        }
+
         let modelsObj = object["models"]?.objectValue
         let currentModel = modelsObj?["currentModelId"]?.stringValue ?? Self.defaultModel
         let parsedModels = Self.parseAvailableModels(from: modelsObj)
-        let tierName = object["_meta"]?.objectValue?["antigravity"]?.objectValue?["tier"]?.objectValue?["name"]?.stringValue
         let session = PreparedSession(
             id: sessionID,
             model: currentModel,
@@ -1068,44 +1224,75 @@ public actor GeminiTranslationClient {
         return SessionDiscovery(session: session, models: parsedModels, tierName: tierName)
     }
 
-    private func setSessionModel(sessionID: String, model: String) async throws {
+    /// `_meta.antigravity.tier`에서 개인 Google 구독 티어를 검증한다.
+    /// 티어가 누락되었거나 종량제/API 과금(`paygo`, `api`, `vertex`, `gateway`)이면 nil을 돌려 fail-closed 처리한다.
+    private static func validatedSubscriptionTier(from sessionResult: [String: JSONValue]) -> String? {
+        guard let tier = sessionResult["_meta"]?.objectValue?["antigravity"]?.objectValue?["tier"]?.objectValue else {
+            return nil
+        }
+        let tierID = tier["id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let tierName = tier["name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !tierID.isEmpty || !tierName.isEmpty else { return nil }
+        let combined = "\(tierID) \(tierName)".lowercased()
+        let forbidden = ["paygo", "pay-as-you-go", "api-key", "api_key", "vertex", "gateway", "billing"]
+        if forbidden.contains(where: combined.contains) {
+            return nil
+        }
+        return tierName.isEmpty ? DKLocalized("Google 계정") : tierName
+    }
+
+    private func setSessionModel(sessionID: String, model: String, generation: UInt64) async throws {
+        try Task.checkCancellation()
+        guard generation == transportGeneration else { throw ClientError.notConnected }
         _ = try await request(
             method: "session/set_model",
             params: .object([
                 "sessionId": .string(sessionID),
                 "modelId": .string(model)
             ]),
-            timeout: configuration.requestTimeout
+            timeout: configuration.requestTimeout,
+            expectedGeneration: generation
         )
     }
 
     private func closeSession(sessionID: String, generation: UInt64) async {
-        guard generation == transportGeneration, didInitialize else { return }
+        guard generation == transportGeneration, didInitialize, !streamClosed else { return }
         _ = try? await request(
             method: "session/close",
             params: .object(["sessionId": .string(sessionID)]),
-            timeout: min(configuration.requestTimeout, 5)
+            timeout: min(configuration.requestTimeout, 5),
+            expectedGeneration: generation
         )
     }
 
     private func cancelSession(sessionID: String, generation: UInt64) {
-        guard generation == transportGeneration, didInitialize else { return }
+        guard generation == transportGeneration, didInitialize, !streamClosed else { return }
         let payload: JSONValue = .object([
             "jsonrpc": .string("2.0"),
             "method": .string("session/cancel"),
             "params": .object(["sessionId": .string(sessionID)])
         ])
-        try? writeMessage(payload)
+        try? writeMessage(payload, teardownOnFailure: false)
     }
 
     private func request(
         method: String,
         params: JSONValue,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        expectedGeneration: UInt64? = nil,
+        closeReturnedSessionIfCancelled: Bool = false
     ) async throws -> JSONValue {
-        guard process != nil, inputHandle != nil else {
+        guard process != nil, inputHandle != nil, !streamClosed else {
+            throw terminalError ?? ClientError.notConnected
+        }
+        guard didInitialize || method == "initialize" else {
             throw ClientError.notConnected
         }
+        let generation = transportGeneration
+        if let expectedGeneration, expectedGeneration != generation {
+            throw ClientError.notConnected
+        }
+
         requestCounter += 1
         let requestID = requestCounter
         let key = String(requestID)
@@ -1117,16 +1304,30 @@ public actor GeminiTranslationClient {
             "params": params
         ])
 
-        try writeMessage(payload)
+        inFlightRequestIDs.insert(key)
+        do {
+            try writeMessage(payload, teardownOnFailure: true)
+        } catch {
+            inFlightRequestIDs.remove(key)
+            throw error
+        }
 
         return try await withThrowingTaskGroup(of: JSONValue.self) { group in
             group.addTask {
-                try await self.waitForResponse(id: key)
+                try await self.waitForResponse(
+                    id: key,
+                    generation: generation,
+                    closeReturnedSessionIfCancelled: closeReturnedSessionIfCancelled
+                )
             }
             group.addTask {
                 let ns = UInt64(max(0, min(timeout, 86_400)) * 1_000_000_000)
                 try await Task.sleep(nanoseconds: ns)
-                await self.failPendingResponse(id: key, error: ClientError.timeout(method))
+                await self.failPendingResponse(
+                    id: key,
+                    error: ClientError.timeout(method),
+                    trackSessionNewCleanup: closeReturnedSessionIfCancelled
+                )
                 throw ClientError.timeout(method)
             }
             defer { group.cancelAll() }
@@ -1137,36 +1338,64 @@ public actor GeminiTranslationClient {
         }
     }
 
-    private func waitForResponse(id: String) async throws -> JSONValue {
+    private func waitForResponse(
+        id: String,
+        generation: UInt64,
+        closeReturnedSessionIfCancelled: Bool
+    ) async throws -> JSONValue {
         if let early = earlyResponses.removeValue(forKey: id) {
+            inFlightRequestIDs.remove(id)
             return try early.get()
         }
         if let authError = pendingAuthFailure {
+            inFlightRequestIDs.remove(id)
             throw authError
+        }
+        guard generation == transportGeneration, process != nil, !streamClosed else {
+            inFlightRequestIDs.remove(id)
+            throw terminalError ?? ClientError.notConnected
         }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: ResponseContinuation) in
                 if let early = earlyResponses.removeValue(forKey: id) {
+                    inFlightRequestIDs.remove(id)
                     continuation.resume(with: early)
                 } else if let authError = pendingAuthFailure {
+                    inFlightRequestIDs.remove(id)
                     continuation.resume(throwing: authError)
+                } else if generation != transportGeneration || process == nil || streamClosed {
+                    inFlightRequestIDs.remove(id)
+                    continuation.resume(throwing: terminalError ?? ClientError.notConnected)
                 } else {
                     pendingResponses[id] = continuation
                 }
             }
         } onCancel: {
-            Task { await self.failPendingResponse(id: id, error: CancellationError()) }
+            Task {
+                await self.failPendingResponse(
+                    id: id,
+                    error: CancellationError(),
+                    trackSessionNewCleanup: closeReturnedSessionIfCancelled
+                )
+            }
         }
     }
 
-    private func failPendingResponse(id: String, error: Error) {
+    private func failPendingResponse(id: String, error: Error, trackSessionNewCleanup: Bool = false) {
+        inFlightRequestIDs.remove(id)
+        earlyResponses.removeValue(forKey: id)
+        if trackSessionNewCleanup {
+            cancelledSessionNewRequestIDs.insert(id)
+        }
         if let continuation = pendingResponses.removeValue(forKey: id) {
             continuation.resume(throwing: error)
         }
     }
 
-    private func writeMessage(_ value: JSONValue) throws {
-        guard let handle = inputHandle else { throw ClientError.notConnected }
+    private func writeMessage(_ value: JSONValue, teardownOnFailure: Bool) throws {
+        guard let handle = inputHandle, !streamClosed else {
+            throw terminalError ?? ClientError.notConnected
+        }
         var data: Data
         do {
             data = try encoder.encode(value)
@@ -1185,10 +1414,16 @@ public actor GeminiTranslationClient {
                         if errno == EINTR { continue }
                         throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
                     }
+                    if written == 0 {
+                        throw POSIXError(.EIO)
+                    }
                     offset += written
                 }
             }
         } catch {
+            if teardownOnFailure {
+                resetTransport(clearPrewarmTarget: false)
+            }
             throw ClientError.writeFailed(error.localizedDescription)
         }
     }
@@ -1203,6 +1438,7 @@ public actor GeminiTranslationClient {
             if Self.looksLikeAuthenticationPrompt(text) {
                 let authError = ClientError.authenticationRequired(Self.loginRequiredMessage)
                 pendingAuthFailure = authError
+                terminalError = authError
                 failAllPending(with: authError)
                 if let runningProcess = process, runningProcess.isRunning {
                     runningProcess.terminate()
@@ -1211,14 +1447,17 @@ public actor GeminiTranslationClient {
             return
         }
 
-        // 서버가 시작한 요청(권한 승인·파일 시스템 등)은 항상 즉시 거부한다.
-        if let method = object["method"]?.stringValue, let requestID = object["id"] {
-            handleServerRequest(id: requestID, method: method, params: object["params"])
+        // 서버가 시작한 요청(`id`가 null이 아님): 권한 승인·파일 시스템·터미널 등 모두 즉시 거부하고 턴을 중단한다.
+        if let method = object["method"]?.stringValue,
+           let requestID = object["id"],
+           requestID != .null
+        {
+            handleServerRequest(id: requestID, method: method, params: object["params"], generation: generation)
             return
         }
 
         if let method = object["method"]?.stringValue {
-            handleNotification(method: method, params: object["params"])
+            handleNotification(method: method, params: object["params"], generation: generation)
             return
         }
 
@@ -1226,31 +1465,70 @@ public actor GeminiTranslationClient {
               let key = Self.responseKey(from: idValue)
         else { return }
 
-        let result: Result<JSONValue, ClientError>
-        if let errorObj = object["error"]?.objectValue {
-            let code = errorObj["code"]?.integerValue ?? -1
-            let errorMessage = errorObj["message"]?.stringValue ?? "Unknown ACP error"
-            if Self.looksLikeAuthenticationError(errorMessage) || (code == -32000 && errorMessage.lowercased().contains("auth")) {
-                result = .failure(.authenticationRequired(Self.loginRequiredMessage))
-            } else {
-                result = .failure(.rpc(code: code, message: errorMessage))
+        // 취소된 `session/new`의 늦은 응답이 도착하면 서버 측 고아 세션을 즉시 닫는다.
+        if cancelledSessionNewRequestIDs.remove(key) != nil {
+            if let sid = object["result"]?.objectValue?["sessionId"]?.stringValue, !sid.isEmpty {
+                Task { [weak self] in
+                    await self?.closeSession(sessionID: sid, generation: generation)
+                }
             }
+            return
+        }
+
+        let result: Result<JSONValue, ClientError>
+        if let rawError = object["error"], rawError != .null {
+            if let errorObj = rawError.objectValue {
+                let code = errorObj["code"]?.integerValue ?? -1
+                let errorMessage = errorObj["message"]?.stringValue ?? "Unknown ACP error"
+                if Self.looksLikeAuthenticationError(errorMessage) || (code == -32000 && errorMessage.lowercased().contains("auth")) {
+                    result = .failure(.authenticationRequired(Self.loginRequiredMessage))
+                } else {
+                    result = .failure(.rpc(code: code, message: errorMessage))
+                }
+            } else {
+                result = .failure(.malformedResponse("JSON-RPC error field is not an object"))
+            }
+        } else if let resultValue = object["result"] {
+            result = .success(resultValue)
         } else {
-            result = .success(object["result"] ?? .null)
+            result = .failure(.malformedResponse("JSON-RPC response missing result and error"))
         }
 
         if let continuation = pendingResponses.removeValue(forKey: key) {
+            inFlightRequestIDs.remove(key)
             continuation.resume(with: result)
-        } else {
-            earlyResponses[key] = result
+        } else if inFlightRequestIDs.contains(key) {
+            storeEarlyResponse(key: key, result: result)
         }
     }
 
-    private func handleServerRequest(id: JSONValue, method: String, params: JSONValue?) {
+    private func storeEarlyResponse(key: String, result: Result<JSONValue, ClientError>) {
+        if earlyResponses[key] == nil {
+            earlyResponseOrder.append(key)
+        }
+        earlyResponses[key] = result
+        while earlyResponseOrder.count > Self.earlyResponseLimit {
+            let evicted = earlyResponseOrder.removeFirst()
+            earlyResponses.removeValue(forKey: evicted)
+        }
+    }
+
+    private func recordToolViolation(sessionID: String, tool: String, generation: UInt64) {
+        guard activeSessionIDs.contains(sessionID) else { return }
+        if sessionToolViolations[sessionID] == nil {
+            sessionToolViolations[sessionID] = tool
+        }
+        // 도구 위반 감지 즉시 스트리밍 전달을 차단하고 턴 취소를 전송한다.
+        sessionStreamHandlers.removeValue(forKey: sessionID)
+        sessionResetHandlers.removeValue(forKey: sessionID)
+        cancelSession(sessionID: sessionID, generation: generation)
+    }
+
+    private func handleServerRequest(id: JSONValue, method: String, params: JSONValue?, generation: UInt64) {
         if method == "session/request_permission" {
             if let sessionID = params?.objectValue?["sessionId"]?.stringValue {
                 let toolTitle = params?.objectValue?["toolCall"]?.objectValue?["title"]?.stringValue ?? "permission"
-                sessionToolViolations[sessionID] = toolTitle
+                recordToolViolation(sessionID: sessionID, tool: toolTitle, generation: generation)
             }
             let reply: JSONValue = .object([
                 "jsonrpc": .string("2.0"),
@@ -1261,11 +1539,18 @@ public actor GeminiTranslationClient {
                     ])
                 ])
             ])
-            try? writeMessage(reply)
+            try? writeMessage(reply, teardownOnFailure: false)
             return
         }
 
-        // fs/*, terminal/* 등 어떤 클라이언트 도구 요청도 허용하지 않는다.
+        // fs/*, terminal/* 등 어떤 클라이언트 도구 요청도 허용하지 않으며 활성 세션에 위반을 기록하고 즉시 중단한다.
+        if let sessionID = params?.objectValue?["sessionId"]?.stringValue {
+            recordToolViolation(sessionID: sessionID, tool: method, generation: generation)
+        } else {
+            for sessionID in activeSessionIDs {
+                recordToolViolation(sessionID: sessionID, tool: method, generation: generation)
+            }
+        }
         let errorReply: JSONValue = .object([
             "jsonrpc": .string("2.0"),
             "id": id,
@@ -1274,35 +1559,39 @@ public actor GeminiTranslationClient {
                 "message": .string("Method disabled in deepK translation mode: \(method)")
             ])
         ])
-        try? writeMessage(errorReply)
+        try? writeMessage(errorReply, teardownOnFailure: false)
     }
 
-    private func handleNotification(method: String, params: JSONValue?) {
+    private func handleNotification(method: String, params: JSONValue?, generation: UInt64) {
         guard method == "session/update",
               let object = params?.objectValue,
               let sessionID = object["sessionId"]?.stringValue,
+              activeSessionIDs.contains(sessionID),
               let update = object["update"]?.objectValue,
               let kind = update["sessionUpdate"]?.stringValue
         else { return }
 
         switch kind {
         case "agent_message_chunk":
+            guard sessionToolViolations[sessionID] == nil else { return }
             guard let content = update["content"]?.objectValue,
                   content["type"]?.stringValue == "text",
                   let chunk = content["text"]?.stringValue
             else { return }
             let meta = update["_meta"]?.objectValue
-            if meta?["reset"]?.boolValue == true {
+            let didReset = meta?["reset"]?.boolValue == true
+            if didReset {
                 sessionChunks[sessionID] = ""
+                sessionResetHandlers[sessionID]?()
             }
             let next = (sessionChunks[sessionID] ?? "") + chunk
             sessionChunks[sessionID] = next
-            if let handler = sessionStreamHandlers[sessionID], !next.isEmpty {
+            if let handler = sessionStreamHandlers[sessionID], !next.isEmpty || didReset {
                 handler(next)
             }
-        case "tool_call":
-            let title = update["title"]?.stringValue ?? "tool_call"
-            sessionToolViolations[sessionID] = title
+        case "tool_call", "tool_call_update":
+            let title = update["title"]?.stringValue ?? kind
+            recordToolViolation(sessionID: sessionID, tool: title, generation: generation)
         default:
             break
         }
@@ -1310,38 +1599,68 @@ public actor GeminiTranslationClient {
 
     private func handleStreamEOF(generation: UInt64) {
         guard generation == transportGeneration else { return }
-        if !pendingResponses.isEmpty {
-            if let authError = pendingAuthFailure {
-                failAllPending(with: authError)
-                return
-            }
-            let stderr = stderrCollector?.summary ?? ""
-            if Self.looksLikeAuthenticationError(stderr) || Self.looksLikeAuthenticationPrompt(stderr) {
-                failAllPending(with: ClientError.authenticationRequired(Self.loginRequiredMessage))
-            } else {
-                failAllPending(with: ClientError.notConnected)
-            }
+        streamClosed = true
+        didInitialize = false
+        let stderr = stderrCollector?.summary ?? ""
+        let failure: ClientError
+        if let authError = pendingAuthFailure {
+            failure = authError
+        } else if Self.looksLikeAuthenticationError(stderr) || Self.looksLikeAuthenticationPrompt(stderr) {
+            failure = .authenticationRequired(Self.loginRequiredMessage)
+        } else {
+            failure = .notConnected
+        }
+        terminalError = failure
+        failAllPending(with: failure)
+        if let runningProcess = process, runningProcess.isRunning {
+            runningProcess.terminate()
         }
     }
 
     private func handleTermination(status: Int32, generation: UInt64) {
         guard generation == transportGeneration else { return }
         let stderr = stderrCollector?.summary ?? ""
-        didInitialize = false
-        process = nil
+        let failure: ClientError
         if let authError = pendingAuthFailure {
-            failAllPending(with: authError)
+            failure = authError
         } else if Self.looksLikeAuthenticationError(stderr) || Self.looksLikeAuthenticationPrompt(stderr) {
-            failAllPending(with: ClientError.authenticationRequired(Self.loginRequiredMessage))
+            failure = .authenticationRequired(Self.loginRequiredMessage)
         } else {
-            failAllPending(with: ClientError.processTerminated(status))
+            failure = .processTerminated(status)
         }
-        invalidatePrewarm()
+        terminalError = failure
+        failAllPending(with: failure)
+
+        // 내부 오류 복구용 정리: prewarmModel은 보존하고 죽은 프로세스·핸들·임시 디렉터리만 깨끗이 정리한다.
+        transportGeneration &+= 1
+        didInitialize = false
+        streamClosed = true
+        process = nil
+        pendingAuthFailure = nil
+        invalidateDiscoveryCache()
+        inFlightRequestIDs.removeAll()
+        cancelledSessionNewRequestIDs.removeAll()
+        earlyResponses.removeAll()
+        earlyResponseOrder.removeAll()
+        activeSessionIDs.removeAll()
+        sessionChunks.removeAll()
+        sessionStreamHandlers.removeAll()
+        sessionResetHandlers.removeAll()
+        sessionToolViolations.removeAll()
+        readerTask?.cancel()
+        readerTask = nil
+        stderrTask?.cancel()
+        stderrTask = nil
+        stderrCollector = nil
+        try? inputHandle?.close()
+        inputHandle = nil
+        cleanupIsolatedDirectories()
     }
 
     private func failAllPending(with error: Error) {
         let continuations = pendingResponses.values
         pendingResponses.removeAll()
+        inFlightRequestIDs.removeAll()
         for continuation in continuations {
             continuation.resume(throwing: error)
         }
@@ -1477,7 +1796,7 @@ public actor GeminiTranslationClient {
         "SSL_CERT_FILE", "SSL_CERT_DIR",
         "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
         "http_proxy", "https_proxy", "all_proxy", "no_proxy",
-        "AGY_EXECUTABLE", "ANTIGRAVITY_CLI_PATH", "GEMINI_EXECUTABLE"
+        "AGY_EXECUTABLE", "ANTIGRAVITY_CLI_PATH"
     ]
 
     /// 부모 환경에서 API 키·Vertex·클라우드 인증 변수는 전달하지 않는다.
@@ -1513,8 +1832,8 @@ public actor GeminiTranslationClient {
 
     static func launchEnvironment(for configuration: Configuration) -> [String: String] {
         var environment = baseEnvironment(for: configuration)
-        // API 키·Vertex AI·게이트웨이 자격 증명 변수는 사용자 설정이 들어왔더라도 항상 제거한다.
-        for blocked in [
+        // API 키·Vertex AI·게이트웨이·OTel·권한 오버라이드 변수는 사용자 설정이 들어왔더라도 항상 제거한다.
+        let blockedExact: Set<String> = [
             "GEMINI_API_KEY",
             "GOOGLE_API_KEY",
             "GOOGLE_APPLICATION_CREDENTIALS",
@@ -1526,9 +1845,26 @@ public actor GeminiTranslationClient {
             "GOOGLE_CLOUD_LOCATION",
             "GOOGLE_CLOUD_ACCESS_TOKEN",
             "GOOGLE_GEMINI_BASE_URL",
-            "GEMINI_MODEL"
-        ] {
-            environment.removeValue(forKey: blocked)
+            "GEMINI_MODEL",
+            "GEMINI_DEFAULT_PROJECT",
+            "CLOUD_CODE_URL",
+            "AGY_ADC_AUTH",
+            "AGY_ACP_ENABLE_GATEWAY_AUTH",
+            "AGY_BUSINESS_PAYGO_TIER",
+            "AGY_CDE_ENTERPRISE_AUTH",
+            "ANTIGRAVITY_PROJECT_ID",
+            "ANTIGRAVITY_PERM_GRANTS"
+        ]
+        let blockedPrefixes = [
+            "AGY_LLM_GATEWAY_",
+            "CLOUDSDK_",
+            "ANTIGRAVITY_OTEL_",
+            "OTEL_"
+        ]
+        for key in Array(environment.keys) {
+            if blockedExact.contains(key) || blockedPrefixes.contains(where: { key.hasPrefix($0) }) {
+                environment.removeValue(forKey: key)
+            }
         }
         environment["NO_BROWSER"] = "true"
         return environment
@@ -1571,7 +1907,7 @@ public actor GeminiTranslationClient {
         switch id {
         case let .integer(value): String(value)
         case let .string(value): value
-        case let .number(value) where value.rounded() == value: String(Int64(value))
+        case let .number(value): Int64(exactly: value).map(String.init)
         default: nil
         }
     }
@@ -1602,11 +1938,19 @@ public actor GeminiTranslationClient {
 
         let currentUserPath = executableResolver.currentUserPath()
         let resolution: ExecutableResolver.Resolution
-        if let cached = cachedResolution, cached.userPath == currentUserPath {
-            resolution = try await executableResolver.revalidate(cached)
-        } else {
-            resolution = try await executableResolver.resolve()
+        do {
+            if let cached = cachedResolution, cached.userPath == currentUserPath {
+                resolution = try await executableResolver.revalidate(cached)
+            } else {
+                resolution = try await executableResolver.resolve()
+            }
             cachedResolution = resolution
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            cachedResolution = nil
+            lastExecutableInfo = nil
+            throw error
         }
 
         lastExecutableInfo = ExecutableInfo(
@@ -1635,9 +1979,14 @@ public actor GeminiTranslationClient {
                     environment: environment,
                     homeDirectory: NSHomeDirectory(),
                     userExecutablePath: userExecutablePath,
-                    isExecutableFile: { FileManager.default.isExecutableFile(atPath: $0) },
+                    isExecutableFile: { path in
+                        var isDirectory: ObjCBool = false
+                        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
+                            && !isDirectory.boolValue
+                            && FileManager.default.isExecutableFile(atPath: path)
+                    },
                     probeVersion: { url, env in
-                        await ExecutableResolver.runVersionProbe(executable: url, environment: env)
+                        await ExecutableResolver.runVersionProbe(executable: url, environment: env, timeout: 5)
                     }
                 )
             }
@@ -1670,20 +2019,29 @@ public actor GeminiTranslationClient {
                 self.prerelease = prerelease
             }
 
-            /// `agy --version` 출력(`1.5.29`, `v1.5.29`, `agy 1.5.29`)에서 버전을 읽는다.
+            /// `agy --version` 출력(`1.5.29`, `v1.5.29`, `agy 1.5.29`, `antigravity 1.5.29`)만 엄격히 읽는다.
             init?(versionOutput: String) {
-                for line in versionOutput.split(whereSeparator: \.isNewline) {
-                    for word in line.split(whereSeparator: \.isWhitespace) {
-                        if let parsed = Version(String(word)) {
-                            self = parsed
-                            return
-                        }
-                    }
+                let nonEmptyLines = versionOutput
+                    .split(whereSeparator: \.isNewline)
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                guard nonEmptyLines.count == 1 else { return nil }
+                let words = nonEmptyLines[0].split(whereSeparator: \.isWhitespace)
+                let candidate: String
+                switch words.count {
+                case 1:
+                    candidate = String(words[0])
+                case 2 where words[0] == "agy" || words[0] == "antigravity" || words[0] == "antigravity-cli":
+                    candidate = String(words[1])
+                default:
+                    return nil
                 }
-                return nil
+                guard let parsed = Version(candidate), !parsed.isSourceBuild else { return nil }
+                self = parsed
             }
 
             var isRelease: Bool { prerelease.isEmpty }
+            var isSourceBuild: Bool { major == 0 && minor == 0 && patch == 0 }
             var description: String {
                 let core = "\(major).\(minor).\(patch)"
                 return prerelease.isEmpty ? core : "\(core)-\(prerelease.joined(separator: "."))"
@@ -1716,7 +2074,7 @@ public actor GeminiTranslationClient {
             let userPath: String?
         }
 
-        enum Probe: Sendable {
+        enum Probe: Sendable, Equatable {
             case version(Version)
             case unparsable
             case failed(String)
@@ -1734,12 +2092,15 @@ public actor GeminiTranslationClient {
         }
 
         func revalidate(_ cached: Resolution) async throws -> Resolution {
+            if cached.source == .userSpecified, let userPath = cached.userPath {
+                return try await resolveUserPath(userPath)
+            }
             guard inputs.isExecutableFile(cached.executable.path) else {
                 return try await resolve()
             }
             let probe = await inputs.probeVersion(cached.executable, inputs.environment)
             try Task.checkCancellation()
-            guard case let .version(version) = probe, version >= Self.minimumVersion else {
+            guard case let .version(version) = probe, !version.isSourceBuild, version >= Self.minimumVersion else {
                 return try await resolve()
             }
             return Resolution(
@@ -1774,7 +2135,7 @@ public actor GeminiTranslationClient {
                     let probe = await inputs.probeVersion(candidate, inputs.environment)
                     try Task.checkCancellation()
                     guard case let .version(version) = probe else { continue }
-                    if version >= Self.minimumVersion {
+                    if !version.isSourceBuild, version >= Self.minimumVersion {
                         accepted.append((candidate, version))
                     } else {
                         rejected.append((candidate, version))
@@ -1803,6 +2164,9 @@ public actor GeminiTranslationClient {
             let expanded = rawPath.hasPrefix("~/")
                 ? inputs.homeDirectory + "/" + rawPath.dropFirst(2)
                 : rawPath
+            guard expanded.hasPrefix("/") else {
+                throw ClientError.configuredExecutableInvalid("절대 경로가 아닙니다(\(rawPath))")
+            }
             let url = URL(fileURLWithPath: expanded)
             guard inputs.isExecutableFile(url.path) else {
                 throw ClientError.configuredExecutableInvalid(Self.displayPath(url.path, homeDirectory: inputs.homeDirectory))
@@ -1811,7 +2175,7 @@ public actor GeminiTranslationClient {
             try Task.checkCancellation()
             switch probe {
             case let .version(version):
-                guard version >= Self.minimumVersion else {
+                guard !version.isSourceBuild, version >= Self.minimumVersion else {
                     let shown = Self.displayPath(url.path, homeDirectory: inputs.homeDirectory)
                     throw ClientError.executableUnsupported("\(shown) (\(version))")
                 }
@@ -1833,11 +2197,12 @@ public actor GeminiTranslationClient {
 
         private func candidateGroups() -> [(ExecutableInfo.Source, [URL])] {
             let home = inputs.homeDirectory
-            let envCandidates = ["AGY_EXECUTABLE", "ANTIGRAVITY_CLI_PATH", "GEMINI_EXECUTABLE"]
+            let envCandidates = ["AGY_EXECUTABLE", "ANTIGRAVITY_CLI_PATH"]
                 .compactMap { inputs.environment[$0]?.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
-                .map { path -> URL in
+                .compactMap { path -> URL? in
                     let expanded = path.hasPrefix("~/") ? home + "/" + path.dropFirst(2) : path
+                    guard expanded.hasPrefix("/") else { return nil }
                     return URL(fileURLWithPath: expanded)
                 }
 
@@ -1852,7 +2217,7 @@ public actor GeminiTranslationClient {
             let pathCandidates = (inputs.environment["PATH"] ?? "")
                 .split(separator: ":")
                 .map(String.init)
-                .filter { !$0.isEmpty }
+                .filter { $0.hasPrefix("/") }
                 .map { URL(fileURLWithPath: $0).appendingPathComponent("agy") }
 
             return [
@@ -1871,54 +2236,185 @@ public actor GeminiTranslationClient {
             return path
         }
 
-        private static func runVersionProbe(executable: URL, environment: [String: String]) async -> Probe {
-            await withCheckedContinuation { continuation in
-                DispatchQueue.global(qos: .utility).async {
-                    let proc = Process()
-                    let stdout = Pipe()
-                    let stderr = Pipe()
-                    proc.executableURL = executable
-                    proc.arguments = ["--version"]
-                    var probeEnv = environment
-                    let binDir = executable.deletingLastPathComponent().path
-                    if !binDir.isEmpty {
-                        let entries = (probeEnv["PATH"] ?? "").split(separator: ":").map(String.init)
-                        if !entries.contains(binDir) {
-                            probeEnv["PATH"] = ([binDir] + entries).joined(separator: ":")
-                        }
-                    }
-                    proc.environment = probeEnv
-                    proc.standardInput = FileHandle.nullDevice
-                    proc.standardOutput = stdout
-                    proc.standardError = stderr
-                    do {
-                        try proc.run()
-                    } catch {
-                        continuation.resume(returning: .failed(error.localizedDescription))
-                        return
-                    }
-                    let done = DispatchSemaphore(value: 0)
-                    proc.terminationHandler = { _ in done.signal() }
-                    if done.wait(timeout: .now() + 5) == .timedOut {
-                        proc.terminate()
-                        continuation.resume(returning: .timedOut)
-                        return
-                    }
-                    let outData = stdout.fileHandleForReading.readDataToEndOfFile()
-                    let errData = stderr.fileHandleForReading.readDataToEndOfFile()
-                    guard proc.terminationStatus == 0 else {
-                        let msg = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                        continuation.resume(returning: .failed(msg.isEmpty ? "exit \(proc.terminationStatus)" : msg))
-                        return
-                    }
-                    let text = String(decoding: outData, as: UTF8.self)
-                    if let version = Version(versionOutput: text) {
-                        continuation.resume(returning: .version(version))
+        private final class VersionProbeState: @unchecked Sendable {
+            private let lock = NSLock()
+            private var continuation: CheckedContinuation<Probe, Never>?
+            private var finished = false
+            private var process: Process?
+            private var timeoutTask: Task<Void, Never>?
+
+            var isFinished: Bool {
+                lock.withLock { finished }
+            }
+
+            func install(_ continuation: CheckedContinuation<Probe, Never>) {
+                lock.withLock {
+                    if finished {
+                        continuation.resume(returning: .failed("cancelled"))
                     } else {
-                        continuation.resume(returning: .unparsable)
+                        self.continuation = continuation
                     }
                 }
             }
+
+            func started(_ process: Process, timeoutTask: Task<Void, Never>) {
+                let shouldKill: Bool = lock.withLock {
+                    if finished {
+                        timeoutTask.cancel()
+                        return true
+                    }
+                    self.process = process
+                    self.timeoutTask = timeoutTask
+                    return false
+                }
+                if shouldKill {
+                    Self.killProcess(process)
+                }
+            }
+
+            func finish(_ probe: Probe, killing: Bool = false) {
+                let (continuation, process, timeoutTask): (CheckedContinuation<Probe, Never>?, Process?, Task<Void, Never>?) = lock.withLock {
+                    guard !finished else { return (nil, nil, nil) }
+                    finished = true
+                    let c = self.continuation
+                    let p = self.process
+                    let t = self.timeoutTask
+                    self.continuation = nil
+                    self.process = nil
+                    self.timeoutTask = nil
+                    return (c, p, t)
+                }
+                timeoutTask?.cancel()
+                if killing, let process {
+                    Self.killProcess(process)
+                }
+                continuation?.resume(returning: probe)
+            }
+
+            private static func killProcess(_ process: Process) {
+                guard process.isRunning else { return }
+                let pid = process.processIdentifier
+                process.terminate()
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
+                    if process.isRunning, pid > 0 {
+                        Darwin.kill(pid, SIGKILL)
+                    }
+                }
+            }
+        }
+
+        private final class BoundedPipeAccumulator: @unchecked Sendable {
+            private let lock = NSLock()
+            private var data = Data()
+            private let maxBytes = 65_536
+
+            func append(_ chunk: Data) {
+                lock.withLock {
+                    let remaining = maxBytes - data.count
+                    guard remaining > 0 else { return }
+                    data.append(chunk.prefix(remaining))
+                }
+            }
+
+            func snapshot() -> Data {
+                lock.withLock { data }
+            }
+        }
+
+        /// `agy --version`을 실행한다. 출력은 실행 중 상한(64KB)까지 비동기 드레인해 파이프 데드락과
+        /// 손자 프로세스 FD 상속으로 인한 영구 블로킹을 막고, 취소 시 즉시 종료한다.
+        static func runVersionProbe(executable: URL, environment: [String: String], timeout: TimeInterval) async -> Probe {
+            let state = VersionProbeState()
+            let output = Pipe()
+            let accumulator = BoundedPipeAccumulator()
+            let child = Process()
+            child.executableURL = executable
+            child.arguments = ["--version"]
+            var probeEnv = environment
+            let binDir = executable.deletingLastPathComponent().path
+            if !binDir.isEmpty {
+                let entries = (probeEnv["PATH"] ?? "").split(separator: ":").map(String.init)
+                if !entries.contains(binDir) {
+                    probeEnv["PATH"] = ([binDir] + entries).joined(separator: ":")
+                }
+            }
+            child.environment = probeEnv
+            child.currentDirectoryURL = FileManager.default.temporaryDirectory
+            child.standardInput = FileHandle.nullDevice
+            child.standardOutput = output
+            child.standardError = FileHandle.nullDevice
+
+            let readHandle = output.fileHandleForReading
+            readHandle.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                if chunk.isEmpty {
+                    handle.readabilityHandler = nil
+                    return
+                }
+                accumulator.append(chunk)
+            }
+
+            child.terminationHandler = { finished in
+                readHandle.readabilityHandler = nil
+                let extra = drainNonBlocking(readHandle.fileDescriptor)
+                if !extra.isEmpty {
+                    accumulator.append(extra)
+                }
+                let status = finished.terminationStatus
+                let reason = finished.terminationReason
+                if reason == .exit, status == 0 {
+                    let text = String(decoding: accumulator.snapshot(), as: UTF8.self)
+                    if let version = Version(versionOutput: text) {
+                        state.finish(.version(version))
+                    } else {
+                        state.finish(.unparsable)
+                    }
+                } else {
+                    state.finish(.failed(reason == .exit ? "exit \(status)" : "signal \(status)"))
+                }
+            }
+
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    state.install(continuation)
+                    guard !state.isFinished else {
+                        readHandle.readabilityHandler = nil
+                        return
+                    }
+                    do {
+                        try child.run()
+                    } catch {
+                        readHandle.readabilityHandler = nil
+                        state.finish(.failed(error.localizedDescription))
+                        return
+                    }
+                    let nanoseconds = UInt64(max(0, min(timeout, 86_400)) * 1_000_000_000)
+                    let timeoutTask = Task.detached {
+                        do { try await Task.sleep(nanoseconds: nanoseconds) } catch { return }
+                        readHandle.readabilityHandler = nil
+                        state.finish(.timedOut, killing: true)
+                    }
+                    state.started(child, timeoutTask: timeoutTask)
+                }
+            } onCancel: {
+                readHandle.readabilityHandler = nil
+                state.finish(.failed("cancelled"), killing: true)
+            }
+        }
+
+        private static func drainNonBlocking(_ descriptor: Int32) -> Data {
+            let flags = fcntl(descriptor, F_GETFL)
+            if flags >= 0 {
+                _ = fcntl(descriptor, F_SETFL, flags | O_NONBLOCK)
+            }
+            var data = Data()
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while data.count < 65_536 {
+                let count = buffer.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, $0.count) }
+                guard count > 0 else { break }
+                data.append(contentsOf: buffer[0..<count])
+            }
+            return data
         }
     }
 }
