@@ -1,15 +1,37 @@
 import AppKit
 import SwiftUI
 
+/// Esc reaches the panel only when no SwiftUI button claims it (Cancel and Close do while installing or failed).
+private final class AppUpdatePanel: NSPanel {
+    var onEscape: (() -> Void)?
+    override func cancelOperation(_ sender: Any?) { onEscape?() }
+}
+
 /// A nonactivating update notice does not take focus from the text being read.
 @MainActor
 final class AppUpdateNotice: NSObject, NSWindowDelegate {
     /// The notice has a fixed width; its height always comes from the content.
     static let contentWidth: CGFloat = 360
 
+    /// Only Skip declines a version for good. Closing (X, ⌘W, Esc) hides it for this run, so a version is never
+    /// lost to a stray close or a close after cancelling a download.
+    enum Dismissal: Equatable { case skip, closeForNow }
+
+    static func apply(_ dismissal: Dismissal, release: AppRelease, updates: AppUpdateController) {
+        if dismissal == .skip { updates.skip(release) }
+    }
+
+    /// Right after launch the status item can report a frame outside the menu bar, which put the notice in a
+    /// screen's lower corner. Follow the anchor only while it sits in a screen's top band.
+    nonisolated static func menuBarAnchor(_ anchor: CGRect?, screenFrames: [CGRect]) -> CGRect? {
+        guard let frame = anchor, !frame.isEmpty,
+              let screen = screenFrames.first(where: { $0.intersects(frame) }),
+              frame.minY >= screen.maxY - 64 else { return nil }
+        return frame
+    }
+
     private var panel: NSPanel?
     private weak var updates: AppUpdateController?
-    private var release: AppRelease?
     private var anchorFrame: CGRect?
 
     var isVisible: Bool { panel?.isVisible == true }
@@ -24,10 +46,9 @@ final class AppUpdateNotice: NSObject, NSWindowDelegate {
         dismiss()
         updates.resetInstallError()
         self.updates = updates
-        self.release = release
         self.anchorFrame = anchor
 
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: Self.contentWidth, height: 140),
+        let panel = AppUpdatePanel(contentRect: NSRect(x: 0, y: 0, width: Self.contentWidth, height: 140),
                             styleMask: [.titled, .closable, .fullSizeContentView, .nonactivatingPanel],
                             backing: .buffered, defer: false)
         // The title stays for VoiceOver and Mission Control; the heading inside says the same thing.
@@ -44,16 +65,23 @@ final class AppUpdateNotice: NSObject, NSWindowDelegate {
         panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
         panel.standardWindowButton(.zoomButton)?.isHidden = true
         panel.delegate = self
+        panel.onEscape = { [weak self] in
+            guard updates.installState == .idle else { return }
+            self?.dismiss()
+        }
 
         let hostingView = NSHostingView(rootView: AppUpdateNoticeView(
             release: release,
             currentVersion: currentVersion,
             updates: updates,
             onSkip: { [weak self] in
-                updates.skip(release)
+                Self.apply(.skip, release: release, updates: updates)
                 self?.dismiss()
             },
-            onClose: { [weak self] in self?.dismiss() },
+            onClose: { [weak self] in
+                Self.apply(.closeForNow, release: release, updates: updates)
+                self?.dismiss()
+            },
             onUpdateNow: { updates.installAvailableUpdate() },
             onCancel: { updates.cancelInstall() },
             onOpenReleasePage: {
@@ -98,10 +126,6 @@ final class AppUpdateNotice: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        // Closing the question without updating declines this version, the same as Skip.
-        if updates?.installState == .idle, let release {
-            updates?.skip(release)
-        }
         if updates?.installState.canCancel == true {
             updates?.cancelInstall()
         }
@@ -109,14 +133,7 @@ final class AppUpdateNotice: NSObject, NSWindowDelegate {
     }
 
     private func position(_ panel: NSPanel, near anchor: CGRect?) {
-        // Right after launch the status item can report a frame that is not in the menu bar yet, which put the
-        // notice in a screen's lower corner. Follow the anchor only while it sits in a screen's top band.
-        let validAnchor = anchor.flatMap { frame -> CGRect? in
-            guard !frame.isEmpty,
-                  let screen = NSScreen.screens.first(where: { $0.frame.intersects(frame) }),
-                  frame.minY >= screen.frame.maxY - 64 else { return nil }
-            return frame
-        }
+        let validAnchor = Self.menuBarAnchor(anchor, screenFrames: NSScreen.screens.map(\.frame))
         if let screen = validAnchor.flatMap({ frame in NSScreen.screens.first { $0.frame.intersects(frame) } }) ?? NSScreen.main {
             let bounds = screen.visibleFrame
             let desiredX = (validAnchor?.maxX ?? bounds.maxX) - panel.frame.width
@@ -252,7 +269,6 @@ private struct AppUpdateNoticeView: View {
                     .buttonStyle(.link)
                 Spacer(minLength: 0)
                 Button(DKLocalized("건너뛰기"), action: onSkip)
-                    .keyboardShortcut(.cancelAction)
                 Button(DKLocalized("지금 업데이트"), action: onUpdateNow)
                     .buttonStyle(.borderedProminent)
             }

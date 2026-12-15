@@ -10,5 +10,6 @@ swiftc -swift-version 6 -warnings-as-errors -parse-as-library \
   "$project_root/DeepK/Settings/AppRelease.swift" \
   "$project_root/DeepK/Settings/AppUpdateInstaller.swift" \
   "$project_root/DeepK/Settings/AppUpdateController.swift" \
+  "$project_root/DeepK/Settings/AppUpdateNotice.swift" \
   "$project_root/DeepKTests/AppUpdateTests.swift" -o "$test_root/AppUpdateTests"
 "$test_root/AppUpdateTests" "$@"
