@@ -194,6 +194,12 @@ swiftc "$PROJECT_ROOT/DeepK/Localization.swift" -swift-version 6 -warnings-as-er
   "$PROJECT_ROOT/DeepKTests/ClaudeTransportTests.swift" -o "$TEST_DIR/ClaudeTransport"
 (cd "$PROJECT_ROOT" && "$TEST_DIR/ClaudeTransport")
 
+swiftc "$PROJECT_ROOT/DeepK/Localization.swift" -swift-version 6 -warnings-as-errors -module-cache-path "$TEST_DIR/cache" -DGEMINI_TRANSLATION_STANDALONE \
+  "$PROJECT_ROOT/DeepK/Translation/GeminiTranslationClient.swift" \
+  "$PROJECT_ROOT/DeepK/Translation/TranslationProvider.swift" \
+  "$PROJECT_ROOT/DeepKTests/GeminiTransportTests.swift" -o "$TEST_DIR/GeminiTransport"
+(cd "$PROJECT_ROOT" && "$TEST_DIR/GeminiTransport")
+
 swiftc "$PROJECT_ROOT/DeepK/Localization.swift" -swift-version 6 -warnings-as-errors -module-cache-path "$TEST_DIR/cache" \
   "$PROJECT_ROOT/DeepK/MacIntegration/DoubleCopyDetector.swift" \
   "$PROJECT_ROOT/DeepK/MacIntegration/DoubleCopyMonitor.swift" \

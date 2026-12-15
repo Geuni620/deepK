@@ -9512,6 +9512,238 @@
           }
         }
       }
+    },
+    "Gemini 연결됨": {
+      "extractionState": "manual",
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gemini 연결됨"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gemini connected"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gemini 接続済み"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gemini 已連線"
+          }
+        }
+      }
+    },
+    "Antigravity CLI(agy)를 찾지 못했습니다": {
+      "extractionState": "manual",
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity CLI(agy)를 찾지 못했습니다"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity CLI (agy) not found"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity CLI（agy）が見つかりません"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到 Antigravity CLI（agy）"
+          }
+        }
+      }
+    },
+    "Antigravity CLI(agy) %1$@ 이상이 필요합니다: %2$@": {
+      "extractionState": "manual",
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity CLI(agy) %1$@ 이상이 필요합니다: %2$@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity CLI (agy) %1$@ or later is required: %2$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity CLI（agy）%1$@以降が必要です：%2$@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要 Antigravity CLI（agy）%1$@ 或更新版本：%2$@"
+          }
+        }
+      }
+    },
+    "지정한 Antigravity CLI 경로를 실행할 수 없습니다: %1$@": {
+      "extractionState": "manual",
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "지정한 Antigravity CLI 경로를 실행할 수 없습니다: %1$@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot run the specified Antigravity CLI path: %1$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指定したAntigravity CLIパスを実行できません：%1$@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法執行指定的 Antigravity CLI 路徑：%1$@"
+          }
+        }
+      }
+    },
+    "Antigravity CLI(agy)를 찾거나 시작하지 못했습니다: %1$@": {
+      "extractionState": "manual",
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity CLI(agy)를 찾거나 시작하지 못했습니다: %1$@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not find or start Antigravity CLI (agy): %1$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity CLI（agy）を検出または起動できませんでした：%1$@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法找到或啟動 Antigravity CLI（agy）：%1$@"
+          }
+        }
+      }
+    },
+    "선택한 Gemini 모델을 사용할 수 없습니다: %1$@": {
+      "extractionState": "manual",
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택한 Gemini 모델을 사용할 수 없습니다: %1$@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected Gemini model is unavailable: %1$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択したGeminiモデルは利用できません：%1$@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法使用所選 Gemini 模型：%1$@"
+          }
+        }
+      }
+    },
+    "터미널에서 agy login으로 Google 계정에 로그인한 뒤 연결 확인을 눌러 주세요": {
+      "extractionState": "manual",
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "터미널에서 agy login으로 Google 계정에 로그인한 뒤 연결 확인을 눌러 주세요"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run agy login in Terminal to sign in with Google, then check the connection"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ターミナルで agy login を実行してGoogleアカウントにログインし、接続を確認してください"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請在終端機執行 agy login 登入 Google 帳號，再確認連線"
+          }
+        }
+      }
+    },
+    "Gemini 로그아웃은 agy logout으로 직접 관리해 주세요": {
+      "extractionState": "manual",
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gemini 로그아웃은 agy logout으로 직접 관리해 주세요"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign out of Gemini directly with agy logout"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Geminiからのログアウトは agy logout で行ってください"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請直接使用 agy logout 管理 Gemini 登出"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

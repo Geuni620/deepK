@@ -37,6 +37,20 @@ struct TranslationProviderTests {
             TranslationSelection.load(from: defaults).model == "gpt-account-specific",
             "Codex keeps any saved model because its options come from the account"
         )
+        let gemini = TranslationSelection(provider: .gemini, model: TranslationProvider.gemini.defaultModel)
+        precondition(TranslationProvider.gemini.title == "Gemini")
+        precondition(TranslationProvider.gemini.defaultModel == "gemini-4-hydrogen-low")
+        precondition(TranslationProvider.gemini.fixedModels == nil)
+        gemini.save(to: defaults)
+        precondition(TranslationSelection.load(from: defaults) == gemini)
+        precondition(TranslationSelection.model(for: .codex, in: defaults) == "gpt-account-specific")
+        precondition(TranslationSelection.model(for: .claude, in: defaults) == "claude-sonnet-5-5")
+        TranslationSelection(provider: .gemini, model: "gemini-account-preview").save(to: defaults)
+        precondition(
+            TranslationSelection.load(from: defaults).model == "gemini-account-preview",
+            "Gemini keeps any saved model because its options come from the connected account"
+        )
+        precondition(gemini.cacheContext == "v1|gemini|gemini-4-hydrogen-low")
         let missing = ProviderState.cliMissing(message: "Claude Code CLI가 없습니다")
         precondition(missing.message == "Claude Code CLI가 없습니다")
         precondition(!missing.isConnected && !missing.isConnecting)

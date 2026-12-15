@@ -12,6 +12,7 @@ final class AppModel: NSObject, NSWindowDelegate {
 
     let client: CodexTranslationClient
     let claudeClient: ClaudeTranslationClient
+    let geminiClient: GeminiTranslationClient
     let store: TranslationStore
     #if DEEPK_IMAGE_TRANSLATION || DEEPK_IMAGE_TRANSLATION_POC
     let imageInput = NativeImageInput()
@@ -37,10 +38,14 @@ final class AppModel: NSObject, NSWindowDelegate {
     var providerAccountLabels: [TranslationProvider: String] = [:]
     /// 마지막 Codex 연결 확인에서 실제로 실행한(또는 실행하려 한) 실행 파일이다.
     var codexExecutableInfo: CodexTranslationClient.ExecutableInfo?
+    /// 마지막 Gemini CLI 연결 확인에서 실제로 실행한(또는 실행하려 한) 실행 파일이다.
+    var geminiExecutableInfo: GeminiTranslationClient.ExecutableInfo?
     /// Codex 번역에 Fast(priority) 계층을 쓸지 여부다. 기본은 꺼짐(default 계층)이다.
     var codexFastServiceTier = UserDefaults.standard.bool(forKey: "codexFastServiceTier")
     var requestModelLabel: String?
-    var providerMessages: [TranslationProvider: String] = [.codex: DKLocalized("연결 확인 전"), .claude: DKLocalized("연결 확인 전")]
+    var providerMessages: [TranslationProvider: String] = Dictionary(
+        uniqueKeysWithValues: TranslationProvider.allCases.map { ($0, DKLocalized("연결 확인 전")) }
+    )
     var connectionMessage = DKLocalized("번역 연결 확인 중")
     var connecting = false
     var showSettings = false
@@ -141,8 +146,11 @@ final class AppModel: NSObject, NSWindowDelegate {
     @ObservationIgnored private var appliedCodexPrewarmModel: String?
     @ObservationIgnored private var appliedCodexPrewarmFastServiceTier = false
     @ObservationIgnored private var codexPrewarmGeneration: UInt64 = 0
+    @ObservationIgnored private var appliedGeminiPrewarmModel: String?
+    @ObservationIgnored private var geminiPrewarmGeneration: UInt64 = 0
     @ObservationIgnored private var systemSleepGeneration: UInt64 = 0
     @ObservationIgnored private var lastCodexTypingHint: TimeInterval = 0
+    @ObservationIgnored private var lastGeminiTypingHint: TimeInterval = 0
     @ObservationIgnored private var firstPartialLoggedRequestID: UUID?
     @ObservationIgnored private var finalLoggedResultID: UUID?
     /// 같은 트리거(`requestStarted`)에서 원문 반복으로 다시 요청한 횟수다.
@@ -178,6 +186,11 @@ final class AppModel: NSObject, NSWindowDelegate {
             subscriptionRefreshInterval: usesLegacyClaudePath ? 0 : 25
         ))
         claudeClient = claude
+        let gemini = GeminiTranslationClient(configuration: .init(
+            prewarmEnabled: UserDefaults.standard.object(forKey: "geminiPrewarmEnabled") as? Bool ?? true,
+            userExecutablePathProvider: { UserDefaults.standard.string(forKey: "geminiExecutablePath") }
+        ))
+        geminiClient = gemini
         store = TranslationStore(configuration: .init(), engineReady: false,
                                  cacheContext: TranslationSelection.load(from: .standard).cacheContext, translator: { request in
             let (selection, codexFastServiceTier) = try await MainActor.run {
@@ -252,6 +265,34 @@ final class AppModel: NSObject, NSWindowDelegate {
                     }
                     throw error
                 }
+            case .gemini:
+                do {
+                    let text = try await gemini.translate(
+                        text: request.modelInput,
+                        source: request.sourceLanguage.promptName,
+                        target: request.targetLanguage.promptName,
+                        model: selection.model,
+                        inlineMarkup: request.usesInlineMarkup,
+                        onPartialText: { text in
+                            Task { @MainActor in
+                                AppModel.shared.receivePartialText(text, for: request)
+                            }
+                        }
+                    )
+                    await MainActor.run {
+                        let app = AppModel.shared
+                        guard app.store.isActiveRequest(request) else { return }
+                        app.markProviderConnected(.gemini, message: DKLocalized("Gemini 연결됨"))
+                    }
+                    return text
+                } catch {
+                    await MainActor.run {
+                        let app = AppModel.shared
+                        guard app.store.isActiveRequest(request) else { return }
+                        app.markProviderFailure(.gemini, error: error, disconnectEngine: false)
+                    }
+                    throw error
+                }
             }
         })
         super.init()
@@ -259,7 +300,7 @@ final class AppModel: NSObject, NSWindowDelegate {
         imageInput.makeTranslator = { [weak self] in
             guard let self else { return NativeImageTranslator(label: "", run: { _, _, _, _ in throw CancellationError() }) }
             let selection = TranslationSelection(provider: self.selectedProvider, model: self.selectedModel)
-            let codex = self.client, claude = self.claudeClient, fast = self.codexFastServiceTier
+            let codex = self.client, claude = self.claudeClient, gemini = self.geminiClient, fast = self.codexFastServiceTier
             return NativeImageTranslator(label: selection.label, provider:selection.provider, run: { [weak self] batch, source, target, partial in
                 guard await self?.imageTranslationAllowed(for:selection.provider) == true else {
                     throw ImagePOCError.message(DKLocalized("선택한 제공자의 연결을 해제했습니다. 설정에서 다시 연결해 주세요."))
@@ -270,6 +311,9 @@ final class AppModel: NSObject, NSWindowDelegate {
                                                      fastServiceTier: fast, imageRegionMarkup: true, onPartialText: partial)
                 case .claude:
                     return try await claude.translate(text: batch.payload, source: source, target: target, model: selection.model,
+                                                      imageRegionMarkup: true, onPartialText: partial)
+                case .gemini:
+                    return try await gemini.translate(text: batch.payload, source: source, target: target, model: selection.model,
                                                       imageRegionMarkup: true, onPartialText: partial)
                 }
             })
@@ -405,6 +449,7 @@ final class AppModel: NSObject, NSWindowDelegate {
             // 첫 번째 ⌘C는 모든 앱의 복사라 쓰지 않고, 호출이 확정된 두 번째 ⌘C부터 준비한다.
             hintCodex()
             hintClaude(.capture)
+            hintGemini()
             captureMessage = DKLocalized("복사한 텍스트를 확인하는 중…")
         }
         monitor.onCopiedText = { [weak self] plain, html, sourcePID, uptime in
@@ -549,6 +594,7 @@ final class AppModel: NSObject, NSWindowDelegate {
         }
         if provider == .codex { updateCodexPrewarm() }
         if provider == .claude { updateClaudePrewarm() }
+        if provider == .gemini { updateGeminiPrewarm() }
     }
 
     private func updateCodexPrewarm() {
@@ -584,7 +630,37 @@ final class AppModel: NSObject, NSWindowDelegate {
     private func updateSystemSleep(_ asleep: Bool) {
         systemSleepGeneration &+= 1
         let generation = systemSleepGeneration
-        Task<Void, Never> { await client.setSystemAsleep(asleep, generation: generation) }
+        Task<Void, Never> {
+            await client.setSystemAsleep(asleep, generation: generation)
+            await geminiClient.setSystemAsleep(asleep, generation: generation)
+        }
+    }
+
+    private func updateGeminiPrewarm() {
+        var desired: String?
+        if selectedProvider == .gemini, !disconnectedByUser.contains(.gemini), isSelectedModelAvailable {
+            switch providerState(for: .gemini) {
+            case .connected: desired = selectedModel
+            case .connecting, .failure:
+                if appliedGeminiPrewarmModel == selectedModel { desired = selectedModel }
+            case .notChecked, .cliMissing, .authenticationRequired: break
+            }
+        }
+        guard desired != appliedGeminiPrewarmModel else { return }
+        appliedGeminiPrewarmModel = desired
+        geminiPrewarmGeneration &+= 1
+        let generation = geminiPrewarmGeneration
+        Task { await geminiClient.setPrewarm(model: desired, generation: generation) }
+    }
+
+    private func hintGemini(typing: Bool = false) {
+        guard appliedGeminiPrewarmModel != nil else { return }
+        if typing {
+            let now = ProcessInfo.processInfo.systemUptime
+            guard now - lastGeminiTypingHint >= 1 else { return }
+            lastGeminiTypingHint = now
+        }
+        Task { await geminiClient.warmUp() }
     }
 
     private func markProviderConnected(_ provider: TranslationProvider, message: String) {
@@ -637,6 +713,26 @@ final class AppModel: NSObject, NSWindowDelegate {
                 return .authenticationRequired(message: message)
             case let .modelUnavailable(model):
                 return .failure(message: DKFormat("선택한 Claude Code 모델을 사용할 수 없습니다: %1$@", model))
+            default:
+                return .failure(message: error.localizedDescription)
+            }
+        case .gemini:
+            guard let error = error as? GeminiTranslationClient.ClientError else {
+                return .failure(message: error.localizedDescription)
+            }
+            switch error {
+            case .executableNotFound:
+                return .cliMissing(message: DKLocalized("Antigravity CLI(agy)를 찾지 못했습니다"))
+            case let .executableUnsupported(details):
+                return .cliMissing(message: DKFormat("Antigravity CLI(agy) %1$@ 이상이 필요합니다: %2$@", GeminiTranslationClient.minimumCLIVersion, details))
+            case let .configuredExecutableInvalid(details):
+                return .cliMissing(message: DKFormat("지정한 Antigravity CLI 경로를 실행할 수 없습니다: %1$@", details))
+            case let .processStartFailed(message):
+                return .cliMissing(message: DKFormat("Antigravity CLI(agy)를 찾거나 시작하지 못했습니다: %1$@", message))
+            case let .authenticationRequired(message):
+                return .authenticationRequired(message: message)
+            case let .modelUnavailable(model):
+                return .failure(message: DKFormat("선택한 Gemini 모델을 사용할 수 없습니다: %1$@", model))
             default:
                 return .failure(message: error.localizedDescription)
             }
@@ -772,11 +868,27 @@ final class AppModel: NSObject, NSWindowDelegate {
                 if let account = await claudeClient.currentAccount {
                     providerAccountLabels[.claude] = account
                 }
+            case .gemini:
+                try await geminiClient.connect(forceRefresh: true)
+                geminiExecutableInfo = await geminiClient.executableInfo
+                let availableModels = try await geminiClient.listModels(forceRefresh: true)
+                guard isCurrentProviderOperation(provider, generation: generation) else { return }
+                providerModels[.gemini] = availableModels.map {
+                    TranslationModelOption(id: $0.id, model: $0.model, displayName: $0.displayName)
+                }
+                if let account = await geminiClient.currentAccount {
+                    providerAccountLabels[.gemini] = account
+                }
             }
 
             guard isCurrentProviderOperation(provider, generation: generation) else { return }
+            let connectedMessage = switch provider {
+            case .codex: DKLocalized("Codex 구독 연결됨")
+            case .claude: DKLocalized("Claude Code 연결됨")
+            case .gemini: DKLocalized("Gemini 연결됨")
+            }
             setProviderState(
-                .connected(message: provider == .codex ? DKLocalized("Codex 구독 연결됨") : DKLocalized("Claude Code 연결됨")),
+                .connected(message: connectedMessage),
                 for: provider
             )
             // 연결 중에 사용자가 기본 제공자·모델을 바꿨을 수 있다.
@@ -794,6 +906,7 @@ final class AppModel: NSObject, NSWindowDelegate {
         } catch {
             // 실패해도 어떤 실행 파일을 시도했는지(또는 찾지 못했는지) 설정에 보여 준다.
             if provider == .codex { codexExecutableInfo = await client.executableInfo }
+            if provider == .gemini { geminiExecutableInfo = await geminiClient.executableInfo }
             guard isCurrentProviderOperation(provider, generation: generation) else { return }
             markProviderFailure(provider, error: error)
         }
@@ -825,6 +938,7 @@ final class AppModel: NSObject, NSWindowDelegate {
         }
         updateCodexPrewarm()
         updateClaudePrewarm()
+        updateGeminiPrewarm()
     }
 
     func login() async {
@@ -861,6 +975,13 @@ final class AppModel: NSObject, NSWindowDelegate {
                 .authenticationRequired(message: DKLocalized("Claude Code CLI에서 구독 계정으로 로그인한 뒤 연결 확인을 눌러 주세요")),
                 for: provider
             )
+        case .gemini:
+            guard isCurrentProviderOperation(provider, generation: generation) else { return }
+            providerAwaitingConfirmation.insert(provider)
+            setProviderState(
+                .authenticationRequired(message: DKLocalized("터미널에서 agy login으로 Google 계정에 로그인한 뒤 연결 확인을 눌러 주세요")),
+                for: provider
+            )
         }
     }
 
@@ -886,6 +1007,7 @@ final class AppModel: NSObject, NSWindowDelegate {
         switch provider {
         case .codex: await client.disconnect()
         case .claude: await claudeClient.disconnect()
+        case .gemini: await geminiClient.disconnect()
         }
         guard isCurrentProviderOperation(provider, generation: generation) else { return }
         setProviderState(
@@ -905,8 +1027,11 @@ final class AppModel: NSObject, NSWindowDelegate {
         guard !providerState(for: provider).isConnecting else { return }
         let generation = beginProviderOperation(provider)
         guard provider == .codex else {
+            let message = provider == .gemini
+                ? DKLocalized("Gemini 로그아웃은 agy logout으로 직접 관리해 주세요")
+                : DKLocalized("Claude Code 로그아웃은 CLI에서 직접 관리해 주세요")
             setProviderState(
-                .failure(message: DKLocalized("Claude Code 로그아웃은 CLI에서 직접 관리해 주세요")),
+                .failure(message: message),
                 for: provider
             )
             return
@@ -962,6 +1087,7 @@ final class AppModel: NSObject, NSWindowDelegate {
         }
         updateCodexPrewarm()
         updateClaudePrewarm()
+        updateGeminiPrewarm()
     }
 
     private func flushPendingCopyIfReady(provider: TranslationProvider, model: String) {
@@ -1042,6 +1168,7 @@ final class AppModel: NSObject, NSWindowDelegate {
         feedback = ""
         hintCodex(typing: true)
         hintClaude(.typing)
+        hintGemini(typing: true)
         store.editSource(text, isComposing: composing)
     }
 
@@ -1563,6 +1690,7 @@ final class AppModel: NSObject, NSWindowDelegate {
         if !wasVisible {
             hintCodex()
             hintClaude(.windowShown)
+            hintGemini()
         }
         if nearPointer, let window {
             let screen = pointerScreen
@@ -1769,6 +1897,7 @@ final class AppModel: NSObject, NSWindowDelegate {
         store.setEngineReady(false)
         await client.disconnect()
         await claudeClient.disconnect()
+        await geminiClient.disconnect()
     }
 
     @objc private func quit() {

@@ -19,6 +19,8 @@ private struct IncrementalTranslationSmoke {
         let codex = CodexTranslationClient()
         let claudePath = UserDefaults(suiteName: "com.deepk.app")?.string(forKey: "claudeExecutablePath")
         let claude = ClaudeTranslationClient(configuration: .init(executableURL: claudePath.map { URL(fileURLWithPath: $0) }, translationTimeout: 30))
+        let geminiPath = UserDefaults(suiteName: "com.deepk.app")?.string(forKey: "geminiExecutablePath")
+        let gemini = GeminiTranslationClient(configuration: .init(executableURL: geminiPath.map { URL(fileURLWithPath: $0) }, translationTimeout: 30))
         let a = "The meeting starts at 3 in the afternoon."
         let b = "Please bring 12 printed copies of the report."
         let c = "Do not share the document outside the team."
@@ -36,6 +38,8 @@ private struct IncrementalTranslationSmoke {
                         return try await codex.translate(text: request.input, source: "en", target: "ko", model: model)
                     case .claude:
                         return try await claude.translate(text: request.input, source: "en", target: "ko", model: model)
+                    case .gemini:
+                        return try await gemini.translate(text: request.input, source: "en", target: "ko", model: model)
                     }
                 })
             store.setTranslationContext(cacheContext: "v1|\(provider.rawValue)|\(model)", provider: provider.rawValue, model: model, modelLabel: model)
@@ -66,6 +70,7 @@ private struct IncrementalTranslationSmoke {
         }
         await codex.disconnect()
         await claude.disconnect()
+        await gemini.disconnect()
         exit(failed ? 1 : 0)
     }
 
