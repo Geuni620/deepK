@@ -9744,6 +9744,64 @@
           }
         }
       }
+    },
+    "Google 계정": {
+      "extractionState": "manual",
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Google 계정"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Google Account"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Googleアカウント"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Google 帳號"
+          }
+        }
+      }
+    },
+    "Google Antigravity CLI(agy) %1$@ 이상이 필요합니다. antigravity.google에서 설치하고 터미널에서 agy login으로 Google 계정에 로그인한 뒤 연결 확인을 눌러 주세요.\n\n찾는 순서: 지정 경로 → AGY_EXECUTABLE·ANTIGRAVITY_CLI_PATH → ~/.local/bin·Homebrew·/usr/local/bin·Antigravity 앱 → PATH. 같은 단계에서는 가장 높은 버전을 씁니다.\n\n경로 지정: defaults write %2$@ geminiExecutablePath -string <경로>\n지정 해제: defaults delete %2$@ geminiExecutablePath": {
+      "extractionState": "manual",
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Google Antigravity CLI(agy) %1$@ 이상이 필요합니다. antigravity.google에서 설치하고 터미널에서 agy login으로 Google 계정에 로그인한 뒤 연결 확인을 눌러 주세요.\n\n찾는 순서: 지정 경로 → AGY_EXECUTABLE·ANTIGRAVITY_CLI_PATH → ~/.local/bin·Homebrew·/usr/local/bin·Antigravity 앱 → PATH. 같은 단계에서는 가장 높은 버전을 씁니다.\n\n경로 지정: defaults write %2$@ geminiExecutablePath -string <경로>\n지정 해제: defaults delete %2$@ geminiExecutablePath"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Google Antigravity CLI (agy) %1$@ or later is required. Install it from antigravity.google, run agy login in Terminal to sign in with Google, then check the connection.\n\nSearch order: Configured path → AGY_EXECUTABLE · ANTIGRAVITY_CLI_PATH → ~/.local/bin · Homebrew · /usr/local/bin · Antigravity app → PATH. Within a tier, the highest version is used.\n\nSet path: defaults write %2$@ geminiExecutablePath -string <path>\nClear path: defaults delete %2$@ geminiExecutablePath"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Google Antigravity CLI（agy）%1$@以降が必要です。antigravity.googleからインストールし、ターミナルで agy login を実行してGoogleアカウントにログインしてから接続を確認してください。\n\n探索順：指定パス → AGY_EXECUTABLE・ANTIGRAVITY_CLI_PATH → ~/.local/bin・Homebrew・/usr/local/bin・Antigravityアプリ → PATH。同じ段階では最新バージョンを使用します。\n\nパス指定：defaults write %2$@ geminiExecutablePath -string <パス>\n指定解除：defaults delete %2$@ geminiExecutablePath"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要 Google Antigravity CLI（agy）%1$@ 或更新版本。請從 antigravity.google 安裝，在終端機執行 agy login 登入 Google 帳號後再確認連線。\n\n搜尋順序：指定路徑 → AGY_EXECUTABLE・ANTIGRAVITY_CLI_PATH → ~/.local/bin・Homebrew・/usr/local/bin・Antigravity App → PATH。同層級內會使用最高版本。\n\n指定路徑：defaults write %2$@ geminiExecutablePath -string <路徑>\n清除指定：defaults delete %2$@ geminiExecutablePath"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

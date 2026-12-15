@@ -273,6 +273,11 @@ final class AppModel: NSObject, NSWindowDelegate {
                         target: request.targetLanguage.promptName,
                         model: selection.model,
                         inlineMarkup: request.usesInlineMarkup,
+                        onStreamingReset: {
+                            Task { @MainActor in
+                                AppModel.shared.store.resetStreamingText(for: request)
+                            }
+                        },
                         onPartialText: { text in
                             Task { @MainActor in
                                 AppModel.shared.receivePartialText(text, for: request)
@@ -729,8 +734,8 @@ final class AppModel: NSObject, NSWindowDelegate {
                 return .cliMissing(message: DKFormat("지정한 Antigravity CLI 경로를 실행할 수 없습니다: %1$@", details))
             case let .processStartFailed(message):
                 return .cliMissing(message: DKFormat("Antigravity CLI(agy)를 찾거나 시작하지 못했습니다: %1$@", message))
-            case let .authenticationRequired(message):
-                return .authenticationRequired(message: message)
+            case .authenticationRequired:
+                return .authenticationRequired(message: DKLocalized("터미널에서 agy login으로 Google 계정에 로그인한 뒤 연결 확인을 눌러 주세요"))
             case let .modelUnavailable(model):
                 return .failure(message: DKFormat("선택한 Gemini 모델을 사용할 수 없습니다: %1$@", model))
             default:
@@ -871,7 +876,7 @@ final class AppModel: NSObject, NSWindowDelegate {
             case .gemini:
                 try await geminiClient.connect(forceRefresh: true)
                 geminiExecutableInfo = await geminiClient.executableInfo
-                let availableModels = try await geminiClient.listModels(forceRefresh: true)
+                let availableModels = try await geminiClient.listModels(forceRefresh: false)
                 guard isCurrentProviderOperation(provider, generation: generation) else { return }
                 providerModels[.gemini] = availableModels.map {
                     TranslationModelOption(id: $0.id, model: $0.model, displayName: $0.displayName)

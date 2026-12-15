@@ -105,7 +105,7 @@ struct FinalSettingsView: View {
             tabBar
             Divider()
 
-            ScrollView(.vertical, showsIndicators: false) {
+            ScrollView(.vertical, showsIndicators: true) {
                 Group {
                     switch tab {
                     case .general:
@@ -762,14 +762,7 @@ struct FinalSettingsView: View {
         case .claude:
             DKFormat("Claude Code를 설치하고 scripts/setup-claude.sh%1$@로 앱 전용 CLI를 준비한 뒤 연결 확인을 눌러 주세요.", AppIdentity.bundleIdentifier == "com.deepk.app" ? " --installed" : "")
         case .gemini:
-            """
-            Google Antigravity CLI(agy) \(GeminiTranslationClient.minimumCLIVersion) 이상이 필요합니다. antigravity.google에서 Antigravity CLI를 설치하고 터미널에서 agy login으로 Google 계정에 로그인한 뒤 연결 확인을 눌러 주세요.
-
-            찾는 순서: 지정 경로 → AGY_EXECUTABLE·ANTIGRAVITY_CLI_PATH·GEMINI_EXECUTABLE → ~/.local/bin·Homebrew·/usr/local/bin·Antigravity 앱 → PATH. 같은 단계에서는 가장 높은 버전을 씁니다.
-
-            경로 지정: defaults write \(AppIdentity.bundleIdentifier) geminiExecutablePath -string <경로>
-            지정 해제: defaults delete \(AppIdentity.bundleIdentifier) geminiExecutablePath
-            """
+            DKFormat("Google Antigravity CLI(agy) %1$@ 이상이 필요합니다. antigravity.google에서 설치하고 터미널에서 agy login으로 Google 계정에 로그인한 뒤 연결 확인을 눌러 주세요.\n\n찾는 순서: 지정 경로 → AGY_EXECUTABLE·ANTIGRAVITY_CLI_PATH → ~/.local/bin·Homebrew·/usr/local/bin·Antigravity 앱 → PATH. 같은 단계에서는 가장 높은 버전을 씁니다.\n\n경로 지정: defaults write %2$@ geminiExecutablePath -string <경로>\n지정 해제: defaults delete %2$@ geminiExecutablePath", GeminiTranslationClient.minimumCLIVersion, AppIdentity.bundleIdentifier)
         }
     }
 
