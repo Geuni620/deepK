@@ -15,10 +15,12 @@ struct AppUpdateTests {
         try await failureRetryAndOptOut()
         try await deferredNoticeIsNotLost()
         await keepingCurrentVersionDoesNotRepeatWithinSession()
+        await skippedVersionIsNotAnnouncedAgain()
+        noticeDismissalAndPlacement()
         await singleFlightAndLateCancellation()
         try await installerEndToEndAndSecurityGuards()
         try await controllerInstallFlowAndCancellation()
-        print("App update checks passed: versions, assets, transport, launch prompt, daily throttle, cache, opt-out, cancellation, and secure in-app installer")
+        print("App update checks passed: versions, assets, transport, launch prompt, skipped version, notice close/skip and placement, daily throttle, cache, opt-out, cancellation, and secure in-app installer")
     }
 
     private static func payload(
@@ -300,6 +302,85 @@ struct AppUpdateTests {
         let newer = await controller.check(trigger: .background)
         precondition(newer == .checked && notices == 2,
                      "a later release can still be announced after declining an earlier one")
+    }
+
+    private static func skippedVersionIsNotAnnouncedAgain() async {
+        let suite = "com.deepk.tests.updates.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let clock = UpdateClock()
+        let fetcher = UpdateFetcher(release: AppRelease(tag: "v0.2.1")!)
+        let controller = makeController(defaults, clock: clock, fetcher: fetcher)
+        var notices = 0
+        controller.onUpdateAvailable = { _ in notices += 1; return true }
+        _ = await controller.check(trigger: .launch)
+        precondition(notices == 1)
+
+        // Skipping a release the user was not offered is ignored.
+        controller.skip(AppRelease(tag: "v0.2.5")!)
+        precondition(defaults.string(forKey: "updateSkippedVersion") == nil)
+
+        controller.skip(controller.availableRelease!)
+        precondition(controller.availableRelease?.version == AppVersion("0.2.1")
+                     && defaults.string(forKey: "updateAvailableTag") == "v0.2.1",
+                     "skipping keeps the release offered from the menu in the running app")
+
+        // Relaunching, online or offline, no longer announces the skipped version.
+        let reopened = makeController(defaults, clock: clock, fetcher: fetcher)
+        reopened.onUpdateAvailable = { _ in notices += 1; return true }
+        let relaunch = await reopened.check(trigger: .launch)
+        precondition(relaunch == .checked && notices == 1, "a skipped version must not be announced on launch")
+        let offline = makeController(defaults, clock: clock, fetcher: fetcher)
+        offline.onUpdateAvailable = { _ in notices += 1; return true }
+        precondition(offline.availableRelease?.version == AppVersion("0.2.1"),
+                     "a skipped release is still offered from the menu when reopened offline")
+        await fetcher.set(failing: true)
+        let offlineLaunch = await offline.check(trigger: .launch)
+        precondition(offlineLaunch == .failed && notices == 1, "a cached skipped version must not be announced either")
+        await fetcher.set(failing: false)
+        clock.date.addTimeInterval(86_401)
+        let background = await reopened.check(trigger: .background)
+        precondition(background == .checked && notices == 1, "daily checks must not announce a skipped version")
+
+        // The skipped version stays available from the menu and from a manual check.
+        precondition(reopened.availableRelease?.version == AppVersion("0.2.1"))
+        let manual = await reopened.check(manual: true)
+        precondition(manual == .checked && reopened.availableRelease?.version == AppVersion("0.2.1"))
+
+        // A newer release is announced again.
+        await fetcher.set(release: AppRelease(tag: "v0.2.2")!)
+        clock.date.addTimeInterval(86_401)
+        let newer = await reopened.check(trigger: .background)
+        precondition(newer == .checked && notices == 2, "a release newer than the skipped one must be announced")
+    }
+
+    private static func noticeDismissalAndPlacement() {
+        let suite = "com.deepk.tests.updates.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("v0.2.1", forKey: "updateAvailableTag")
+        let controller = AppUpdateController(currentVersion: "0.2.0", defaults: defaults,
+            automaticallyChecksByDefault: true, fetch: { nil })
+        let release = controller.availableRelease!
+
+        // Closing (X, ⌘W, Esc, or Close after a failure) only hides the notice for this run.
+        AppUpdateNotice.apply(.closeForNow, release: release, updates: controller)
+        precondition(defaults.string(forKey: "updateSkippedVersion") == nil, "closing must not decline the version")
+        // Only Skip declines it for good.
+        AppUpdateNotice.apply(.skip, release: release, updates: controller)
+        precondition(defaults.string(forKey: "updateSkippedVersion") == "0.2.1", "Skip must decline the version")
+
+        // The notice follows the status item only while it is in a screen's menu bar band.
+        let screens = [CGRect(x: 0, y: 0, width: 3008, height: 1692), CGRect(x: -1512, y: 710, width: 1512, height: 982)]
+        let menuBarItem = CGRect(x: 2900, y: 1662, width: 30, height: 30)
+        precondition(AppUpdateNotice.menuBarAnchor(menuBarItem, screenFrames: screens) == menuBarItem)
+        let secondScreenItem = CGRect(x: -100, y: 1660, width: 24, height: 24)
+        precondition(AppUpdateNotice.menuBarAnchor(secondScreenItem, screenFrames: screens) == secondScreenItem)
+        // Seen right after launch: a frame low on the screen placed the notice in the lower corner.
+        precondition(AppUpdateNotice.menuBarAnchor(CGRect(x: 2900, y: 190, width: 30, height: 22), screenFrames: screens) == nil)
+        precondition(AppUpdateNotice.menuBarAnchor(.zero, screenFrames: screens) == nil)
+        precondition(AppUpdateNotice.menuBarAnchor(nil, screenFrames: screens) == nil)
+        precondition(AppUpdateNotice.menuBarAnchor(CGRect(x: 5000, y: 5000, width: 30, height: 30), screenFrames: screens) == nil)
     }
 
     private static func installerEndToEndAndSecurityGuards() async throws {

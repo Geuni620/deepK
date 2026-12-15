@@ -13,6 +13,7 @@ final class AppUpdateController {
         static let lastSucceeded = "updateLastSucceeded"
         static let cachedTag = "updateAvailableTag"
         static let notifiedVersion = "updateNotifiedVersion"
+        static let skippedVersion = "updateSkippedVersion"
     }
 
     let currentVersion: AppVersion?
@@ -259,9 +260,17 @@ final class AppUpdateController {
         defaults.set(release.version.description, forKey: Key.notifiedVersion)
     }
 
+    /// The user declined this version: automatic checks stop announcing it. A newer release is announced again,
+    /// and the menu bar item and manual checks still offer the skipped version.
+    func skip(_ release: AppRelease) {
+        guard release.version == availableRelease?.version else { return }
+        defaults.set(release.version.description, forKey: Key.skippedVersion)
+    }
+
     private func notifyIfNeeded() {
         guard automaticallyChecks, !isInstalling, let release = availableRelease,
               presentedVersionInSession != release.version,
+              defaults.string(forKey: Key.skippedVersion) != release.version.description,
               onUpdateAvailable?(release) == true else { return }
         didPresent(release)
     }

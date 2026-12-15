@@ -1,11 +1,34 @@
 import AppKit
 import SwiftUI
 
+/// Esc reaches the panel only when no SwiftUI button claims it (Cancel and Close do while installing or failed).
+private final class AppUpdatePanel: NSPanel {
+    var onEscape: (() -> Void)?
+    override func cancelOperation(_ sender: Any?) { onEscape?() }
+}
+
 /// A nonactivating update notice does not take focus from the text being read.
 @MainActor
 final class AppUpdateNotice: NSObject, NSWindowDelegate {
     /// The notice has a fixed width; its height always comes from the content.
     static let contentWidth: CGFloat = 360
+
+    /// Only Skip declines a version for good. Closing (X, ⌘W, Esc) hides it for this run, so a version is never
+    /// lost to a stray close or a close after cancelling a download.
+    enum Dismissal: Equatable { case skip, closeForNow }
+
+    static func apply(_ dismissal: Dismissal, release: AppRelease, updates: AppUpdateController) {
+        if dismissal == .skip { updates.skip(release) }
+    }
+
+    /// Right after launch the status item can report a frame outside the menu bar, which put the notice in a
+    /// screen's lower corner. Follow the anchor only while it sits in a screen's top band.
+    nonisolated static func menuBarAnchor(_ anchor: CGRect?, screenFrames: [CGRect]) -> CGRect? {
+        guard let frame = anchor, !frame.isEmpty,
+              let screen = screenFrames.first(where: { $0.intersects(frame) }),
+              frame.minY >= screen.maxY - 64 else { return nil }
+        return frame
+    }
 
     private var panel: NSPanel?
     private weak var updates: AppUpdateController?
@@ -25,7 +48,7 @@ final class AppUpdateNotice: NSObject, NSWindowDelegate {
         self.updates = updates
         self.anchorFrame = anchor
 
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: Self.contentWidth, height: 140),
+        let panel = AppUpdatePanel(contentRect: NSRect(x: 0, y: 0, width: Self.contentWidth, height: 140),
                             styleMask: [.titled, .closable, .fullSizeContentView, .nonactivatingPanel],
                             backing: .buffered, defer: false)
         // The title stays for VoiceOver and Mission Control; the heading inside says the same thing.
@@ -42,12 +65,23 @@ final class AppUpdateNotice: NSObject, NSWindowDelegate {
         panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
         panel.standardWindowButton(.zoomButton)?.isHidden = true
         panel.delegate = self
+        panel.onEscape = { [weak self] in
+            guard updates.installState == .idle else { return }
+            self?.dismiss()
+        }
 
         let hostingView = NSHostingView(rootView: AppUpdateNoticeView(
             release: release,
             currentVersion: currentVersion,
             updates: updates,
-            onLater: { [weak self] in self?.dismiss() },
+            onSkip: { [weak self] in
+                Self.apply(.skip, release: release, updates: updates)
+                self?.dismiss()
+            },
+            onClose: { [weak self] in
+                Self.apply(.closeForNow, release: release, updates: updates)
+                self?.dismiss()
+            },
             onUpdateNow: { updates.installAvailableUpdate() },
             onCancel: { updates.cancelInstall() },
             onOpenReleasePage: {
@@ -99,7 +133,7 @@ final class AppUpdateNotice: NSObject, NSWindowDelegate {
     }
 
     private func position(_ panel: NSPanel, near anchor: CGRect?) {
-        let validAnchor = anchor.flatMap { $0.isEmpty ? nil : $0 }
+        let validAnchor = Self.menuBarAnchor(anchor, screenFrames: NSScreen.screens.map(\.frame))
         if let screen = validAnchor.flatMap({ frame in NSScreen.screens.first { $0.frame.intersects(frame) } }) ?? NSScreen.main {
             let bounds = screen.visibleFrame
             let desiredX = (validAnchor?.maxX ?? bounds.maxX) - panel.frame.width
@@ -128,7 +162,8 @@ private struct AppUpdateNoticeView: View {
     let release: AppRelease
     let currentVersion: AppVersion
     let updates: AppUpdateController
-    let onLater: () -> Void
+    let onSkip: () -> Void
+    let onClose: () -> Void
     let onUpdateNow: () -> Void
     let onCancel: () -> Void
     let onOpenReleasePage: () -> Void
@@ -179,7 +214,7 @@ private struct AppUpdateNoticeView: View {
     private var detailContent: some View {
         switch updates.installState {
         case .idle:
-            Text(DKLocalized("지금 업데이트하면 새 버전을 자동으로 내려받아 설치하고 다시 엽니다. 지금 업데이트하지 않아도 현재 버전으로 계속 사용할 수 있습니다."))
+            Text(DKLocalized("지금 업데이트하면 새 버전을 자동으로 내려받아 설치하고 다시 엽니다. 건너뛰면 이 버전은 다시 알리지 않으며, 메뉴 막대에서 언제든 업데이트할 수 있습니다."))
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -233,8 +268,7 @@ private struct AppUpdateNoticeView: View {
                     .font(.system(size: 11))
                     .buttonStyle(.link)
                 Spacer(minLength: 0)
-                Button(DKLocalized("나중에"), action: onLater)
-                    .keyboardShortcut(.cancelAction)
+                Button(DKLocalized("건너뛰기"), action: onSkip)
                 Button(DKLocalized("지금 업데이트"), action: onUpdateNow)
                     .buttonStyle(.borderedProminent)
             }
@@ -255,14 +289,14 @@ private struct AppUpdateNoticeView: View {
                         .font(.system(size: 11))
                         .buttonStyle(.link)
                     Spacer(minLength: 0)
-                    Button(DKLocalized("닫기"), action: onLater)
+                    Button(DKLocalized("닫기"), action: onClose)
                         .keyboardShortcut(.cancelAction)
                     Button(DKLocalized("다시 시도"), action: onUpdateNow)
                         .buttonStyle(.borderedProminent)
                 }
                 VStack(alignment: .trailing, spacing: 8) {
                     HStack(spacing: 8) {
-                        Button(DKLocalized("닫기"), action: onLater)
+                        Button(DKLocalized("닫기"), action: onClose)
                             .keyboardShortcut(.cancelAction)
                         Button(DKLocalized("다시 시도"), action: onUpdateNow)
                             .buttonStyle(.borderedProminent)

@@ -9165,31 +9165,31 @@
         }
       }
     },
-    "지금 업데이트하면 새 버전을 자동으로 내려받아 설치하고 다시 엽니다. 지금 업데이트하지 않아도 현재 버전으로 계속 사용할 수 있습니다.": {
+    "지금 업데이트하면 새 버전을 자동으로 내려받아 설치하고 다시 엽니다. 건너뛰면 이 버전은 다시 알리지 않으며, 메뉴 막대에서 언제든 업데이트할 수 있습니다.": {
       "extractionState": "manual",
       "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "지금 업데이트하면 새 버전을 자동으로 내려받아 설치하고 다시 엽니다. 지금 업데이트하지 않아도 현재 버전으로 계속 사용할 수 있습니다."
+            "value": "지금 업데이트하면 새 버전을 자동으로 내려받아 설치하고 다시 엽니다. 건너뛰면 이 버전은 다시 알리지 않으며, 메뉴 막대에서 언제든 업데이트할 수 있습니다."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Updating now downloads, verifies, installs, and reopens deepK automatically. You can also keep using your current version."
+            "value": "Updating now downloads, verifies, installs, and reopens deepK automatically. If you skip, you won't be notified about this version again, and you can still update from the menu bar anytime."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "今すぐアップデートすると、新しいバージョンを自動でダウンロード・インストールして再起動します。今のまま現在のバージョンを使い続けることもできます。"
+            "value": "今すぐアップデートすると、新しいバージョンを自動でダウンロード・インストールして再起動します。スキップすると、このバージョンは再度お知らせしません。メニューバーからいつでもアップデートできます。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "立即更新將自動下載、驗證、安裝並重新開啟新版本。您也可以繼續使用目前版本。"
+            "value": "立即更新將自動下載、驗證、安裝並重新開啟新版本。若略過，將不再通知此版本，您仍可隨時從選單列更新。"
           }
         }
       }
@@ -9480,6 +9480,35 @@
           "stringUnit": {
             "state": "translated",
             "value": "於開啟 App 時及每天檢查一次，並詢問是否更新。"
+          }
+        }
+      }
+    },
+    "건너뛰기": {
+      "extractionState": "manual",
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "건너뛰기"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skip"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スキップ"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "略過"
           }
         }
       }
