@@ -381,6 +381,15 @@ struct AppUpdateTests {
         precondition(AppUpdateNotice.menuBarAnchor(.zero, screenFrames: screens) == nil)
         precondition(AppUpdateNotice.menuBarAnchor(nil, screenFrames: screens) == nil)
         precondition(AppUpdateNotice.menuBarAnchor(CGRect(x: 5000, y: 5000, width: 30, height: 30), screenFrames: screens) == nil)
+
+        // Window closing is blocked only during verification/bundle swap, never while relaunching.
+        precondition(AppUpdateNotice.allowsWindowClose(for: .idle))
+        precondition(AppUpdateNotice.allowsWindowClose(for: .checking))
+        precondition(AppUpdateNotice.allowsWindowClose(for: .downloading(progress: 0.5)))
+        precondition(!AppUpdateNotice.allowsWindowClose(for: .verifying))
+        precondition(!AppUpdateNotice.allowsWindowClose(for: .installing))
+        precondition(AppUpdateNotice.allowsWindowClose(for: .relaunching))
+        precondition(AppUpdateNotice.allowsWindowClose(for: .failed("error")))
     }
 
     private static func installerEndToEndAndSecurityGuards() async throws {
