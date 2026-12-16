@@ -1608,9 +1608,13 @@ final class AppModel: NSObject, NSWindowDelegate {
 
     /// `@MainActor` Task(`dispatch_main_queue`) 실행 프레임 안에서 `NSApp.terminate(nil)`을 바로 호출하면
     /// `applicationShouldTerminate`가 `.terminateLater`를 반환했을 때 중첩 모달 런루프가 `dispatch_main_queue`를 막아
-    /// 종료 정리 Task와 타임아웃이 교착된다. 메인 `RunLoop`로 넘겨 직렬 큐 프레임 밖에서 종료를 시작한다.
+    /// 종료 정리 Task와 타임아웃이 교착된다. 메인 `RunLoop`의 `.default` 모드로 넘겨 직렬 큐 프레임 및
+    /// 메뉴 추적(`.eventTracking`)·모달 세션(`.modalPanel`) 밖에서 종료를 시작한다.
     private func requestAppTermination() {
-        RunLoop.main.perform(inModes: [.common]) {
+        if NSApp.modalWindow != nil {
+            NSApp.abortModal()
+        }
+        RunLoop.main.perform(inModes: [.default]) {
             MainActor.assumeIsolated {
                 NSApp.terminate(nil)
             }
