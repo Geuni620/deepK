@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 @main
@@ -7,6 +8,18 @@ struct AppUpdateTests {
         if CommandLine.arguments.contains("--live-check") {
             let release = try await AppReleaseClient().latestRelease()
             print("Live public release: \(release?.version.description ?? "none"); no app launched or installed")
+            return
+        }
+        if let idx = CommandLine.arguments.firstIndex(of: "--probe-relaunch-termination"),
+           CommandLine.arguments.count > idx + 2 {
+            runRelaunchTerminationProbe(
+                installedURL: URL(fileURLWithPath: CommandLine.arguments[idx + 1]),
+                zipURL: URL(fileURLWithPath: CommandLine.arguments[idx + 2])
+            )
+            return
+        }
+        if CommandLine.arguments.contains("--probe-termination-failsafe") {
+            runTerminationFailsafeProbe()
             return
         }
         try versionsAndShippingAssets()
@@ -20,7 +33,8 @@ struct AppUpdateTests {
         await singleFlightAndLateCancellation()
         try await installerEndToEndAndSecurityGuards()
         try await controllerInstallFlowAndCancellation()
-        print("App update checks passed: versions, assets, transport, launch prompt, skipped version, notice close/skip and placement, daily throttle, cache, opt-out, cancellation, and secure in-app installer")
+        try await relaunchTerminationAndFailsafeE2E()
+        print("App update checks passed: versions, assets, transport, launch prompt, skipped version, notice close/skip and placement, daily throttle, cache, opt-out, cancellation, secure in-app installer, and headless relaunch termination E2E")
     }
 
     private static func payload(
@@ -623,6 +637,93 @@ struct AppUpdateTests {
         precondition(readVersion(of: installedApp) == "0.5.0")
     }
 
+    private static func relaunchTerminationAndFailsafeE2E() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("deepk-relaunch-e2e-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let installedApp = tempRoot.appendingPathComponent("deepK.app", isDirectory: true)
+        try createMockApp(at: installedApp, bundleID: "com.deepk.app", version: "0.6.1", minMacOS: "15.0")
+
+        let markerURL = tempRoot.appendingPathComponent("relaunched-0.6.2.txt")
+        let packApp = tempRoot.appendingPathComponent("pack/deepK.app", isDirectory: true)
+        try createMockApp(at: packApp, bundleID: "com.deepk.app", version: "0.6.2", minMacOS: "15.0")
+        let markerScript = "#!/bin/sh\necho launched > \"\(markerURL.path)\"\nexit 0\n"
+        let execURL = packApp.appendingPathComponent("Contents/MacOS/deepK")
+        try Data(markerScript.utf8).write(to: execURL)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: execURL.path)
+
+        let zipURL = tempRoot.appendingPathComponent("deepK-distribution-0.6.2-arm64-abc123456789.zip")
+        try packZIP(appURL: packApp, to: zipURL)
+
+        let selfExecutable = URL(fileURLWithPath: CommandLine.arguments[0])
+
+        // 1) Full headless AppKit install + deferred termination + real defaultScheduleRelaunch
+        let relaunchExit = try await runChildProcess(
+            executableURL: selfExecutable,
+            arguments: ["--probe-relaunch-termination", installedApp.path, zipURL.path],
+            timeout: .seconds(10)
+        )
+        precondition(relaunchExit == 0, "headless relaunch termination probe must exit cleanly (got \(relaunchExit))")
+        precondition(readVersion(of: installedApp) == "0.6.2", "relaunch probe must atomically replace bundle to 0.6.2")
+
+        let markerDeadline = ContinuousClock.now + .seconds(5)
+        while !fm.fileExists(atPath: markerURL.path) && ContinuousClock.now < markerDeadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        precondition(fm.fileExists(atPath: markerURL.path), "defaultScheduleRelaunch must launch the replaced 0.6.2 app after exit")
+
+        // 2) Failsafe timer must still fire inside NSModalPanelRunLoopMode even if dispatch_main_queue is blocked
+        let failsafeExit = try await runChildProcess(
+            executableURL: selfExecutable,
+            arguments: ["--probe-termination-failsafe"],
+            timeout: .seconds(5)
+        )
+        precondition(failsafeExit == 0, "RunLoop.main termination failsafe probe must exit cleanly (got \(failsafeExit))")
+    }
+
+    private static func runChildProcess(
+        executableURL: URL,
+        arguments: [String],
+        timeout: Duration
+    ) async throws -> Int32 {
+        let process = Process()
+        process.executableURL = executableURL
+        process.arguments = arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+
+        let deadline = ContinuousClock.now + timeout
+        while process.isRunning && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        if process.isRunning {
+            process.terminate()
+            try? await Task.sleep(for: .milliseconds(100))
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            preconditionFailure("child probe \(arguments) timed out")
+        }
+        return process.terminationStatus
+    }
+
+    private static func runRelaunchTerminationProbe(installedURL: URL, zipURL: URL) {
+        let app = NSApplication.shared
+        let delegate = RelaunchTerminationProbeDelegate(installedURL: installedURL, zipURL: zipURL)
+        app.setActivationPolicy(.prohibited)
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { app.run() }
+    }
+
+    private static func runTerminationFailsafeProbe() {
+        let app = NSApplication.shared
+        let delegate = TerminationFailsafeProbeDelegate()
+        app.setActivationPolicy(.prohibited)
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { app.run() }
+    }
+
     private static func createMockApp(at appURL: URL, bundleID: String, version: String, minMacOS: String) throws {
         let fm = FileManager.default
         let macOSDir = appURL.appendingPathComponent("Contents/MacOS", isDirectory: true)
@@ -739,4 +840,111 @@ private final class UpdateURLProtocol: URLProtocol, @unchecked Sendable {
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
+}
+
+@MainActor
+private final class RelaunchTerminationProbeDelegate: NSObject, NSApplicationDelegate {
+    private let installedURL: URL
+    private let zipURL: URL
+    private let suite = "com.deepk.tests.relaunch-probe.\(UUID().uuidString)"
+    private var controller: AppUpdateController?
+    private var watchdog: Timer?
+
+    init(installedURL: URL, zipURL: URL) {
+        self.installedURL = installedURL
+        self.zipURL = zipURL
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard let hash = try? AppUpdateInstaller.sha256Hex(of: zipURL),
+              let release = AppRelease(tag: "v0.6.2", asset: AppReleaseAsset(
+                name: zipURL.lastPathComponent,
+                downloadURL: URL(string: "https://github.com/Geuni620/deepK/releases/download/v0.6.2/\(zipURL.lastPathComponent)")!,
+                checksumURL: nil,
+                expectedSHA256: hash,
+                size: 1024
+              )),
+              let defaults = UserDefaults(suiteName: suite) else {
+            exit(41)
+        }
+        let zipURL = self.zipURL
+        let installedURL = self.installedURL
+        let installer = AppUpdateInstaller(
+            downloadZIP: { _, _, progress in
+                progress(1.0)
+                let copy = zipURL.deletingLastPathComponent().appendingPathComponent("dl-\(UUID().uuidString).zip")
+                try FileManager.default.copyItem(at: zipURL, to: copy)
+                return copy
+            },
+            verifySignature: { _, _ in },
+            scheduleRelaunch: AppUpdateInstaller.defaultScheduleRelaunch
+        )
+        let ctrl = AppUpdateController(
+            currentVersion: "0.6.1",
+            defaults: defaults,
+            automaticallyChecksByDefault: true,
+            fetch: { release },
+            installer: installer,
+            installTargetProvider: { current in
+                AppUpdateInstallTarget(
+                    bundleURL: installedURL,
+                    bundleIdentifier: "com.deepk.app",
+                    currentVersion: current,
+                    expectedTeamIdentifier: "TEAM123456"
+                )
+            }
+        )
+        controller = ctrl
+        ctrl.onTerminateForRelaunch = {
+            AppUpdateNotice.requestDeferredTermination(on: NSApp)
+        }
+        // Fail loudly if termination deadlocks instead of completing via shutdown Task.
+        watchdog = AppUpdateNotice.scheduleTerminationFailsafe(timeout: 5) {
+            exit(42)
+        }
+        Task { @MainActor in
+            _ = await ctrl.check(trigger: .launch)
+            ctrl.installAvailableUpdate()
+        }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(80))
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            watchdog?.invalidate()
+            watchdog = nil
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+}
+
+@MainActor
+private final class TerminationFailsafeProbeDelegate: NSObject, NSApplicationDelegate {
+    private var failsafe: Timer?
+    private var watchdog: Timer?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Deliberately reproduce the dispatch_main_queue deadlock by calling terminate inside a @MainActor Task.
+        Task { @MainActor in
+            NSApp.terminate(nil)
+        }
+        watchdog = Timer(timeInterval: 3, repeats: false) { _ in
+            exit(43)
+        }
+        if let watchdog {
+            RunLoop.main.add(watchdog, forMode: .common)
+            RunLoop.main.add(watchdog, forMode: .modalPanel)
+        }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        failsafe = AppUpdateNotice.scheduleTerminationFailsafe(timeout: 0.25) { [weak self, weak sender] in
+            self?.watchdog?.invalidate()
+            self?.watchdog = nil
+            sender?.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
 }

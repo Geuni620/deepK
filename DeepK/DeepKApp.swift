@@ -93,16 +93,10 @@ final class DeepKApplicationDelegate: NSObject, NSApplicationDelegate {
             finishTermination(sender)
         }
         // 외부 CLI 정리가 지연되거나 dispatch_main_queue가 막혀도 앱 종료가 무기한 멈추지 않게 한다.
-        // NSApp.terminate(.terminateLater)의 중첩 모달 런루프에서도 동작하도록 RunLoop.main 타이머를 사용한다.
-        let timer = Timer(timeInterval: 2, repeats: false) { [weak self, weak sender] _ in
-            MainActor.assumeIsolated {
-                guard let self, let sender else { return }
-                self.finishTermination(sender)
-            }
+        terminationFailsafeTimer = AppUpdateNotice.scheduleTerminationFailsafe(timeout: 2) { [weak self, weak sender] in
+            guard let self, let sender else { return }
+            self.finishTermination(sender)
         }
-        terminationFailsafeTimer = timer
-        RunLoop.main.add(timer, forMode: .common)
-        RunLoop.main.add(timer, forMode: .modalPanel)
         return .terminateLater
     }
 
