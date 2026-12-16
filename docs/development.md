@@ -31,7 +31,7 @@ Mac 앱은 아래의 [개발과 실행](#개발과-실행)을 따른다. 랜딩�
 - macOS를 먼저 대상으로 하고, 이후 iPhone에서의 사용을 검토한다.
 - Swift + SwiftUI를 중심으로, Mac 창과 포커스 제어에는 AppKit을 활용하는 방향이다. 기본 앱과 입력·결과 화면을 구현했다.
 - 가장 중요한 요구사항은 **호출부터 번역문 전체 표시까지 대체로 1초 이내**다. 첫 토큰 표시만으로 완료를 판단하지 않는다.
-- ChatGPT 구독의 Codex(Luna)와 Claude 구독의 Claude Code(기본 Haiku 5.5, Sonnet 5.5·Opus 5.5·Fable 5.1 선택 가능)를 지원한다. 설정에서 기본 제공자를 선택하며 다른 제공자나 유료 API로 자동 전환하지 않는다.
+- ChatGPT 구독의 Codex(Luna), Claude 구독의 Claude Code(기본 Haiku 5.5, Sonnet 5.5·Opus 5.5·Fable 5.1 선택 가능), Google AI 구독(`Pro` / `Ultra`)의 Antigravity CLI(`agy`, Gemini 기본 `gemini-4-hydrogen-low`)를 지원한다. 설정에서 기본 제공자를 선택하며 다른 제공자나 유료 API로 자동 전환하지 않는다.
 - 번역에는 지원되는 최소 추론 강도를 사용한다. Codex 번역은 기본으로 일반(default) 계층을 쓰며, 설정의 번역 탭에서 "Codex 빠른 응답(Fast)"을 켜면 Fast(priority) 계층을 쓴다. Fast는 생성이 빠른 대신 구독 사용량이 늘어난다. 번역 캐시는 계층을 구분하지 않으므로 토글 효과는 새 원문이나 '다시 번역'으로 확인한다.
 
 ## 현재 상태
@@ -128,6 +128,26 @@ CLI 파일도 `.build/claude-runtime/<앱 식별자>/`에 따로 설치한다. �
 2026-10-03 같은 세션 교차 측정(Haiku 4.5, CLI 2.1.287, 10개 표본 × 3회)에서 기존 방식은 단문 p50 약 2.3–2.7초, 문단 2.5–2.7초, 긴 글 3.7–4.7초였다. 미리 띄운 프로세스는 단문 약 0.8–1.1초, 문단 1.0–1.3초, 긴 글 2.0–3.5초였고 첫 글자는 약 0.6–0.8초에 표시됐다. 차이는 CLI 기동·종료 비용(번역당 약 1.5초 → 약 0.04초)이며 출력 품질은 같은 기준으로 차이가 없었다. 단문 기준으로 90초·300초 쉰 뒤에도 약 0.9–1.1초였고, 직전 번역 직후 연속 요청(교체 프로세스 기동 중)은 약 1.4–1.8초, 대기 프로세스 없이 매번 띄우는 경우도 약 1.3–1.7초였다. 엔진 단독 측정이며 앱 전체 지연과 1초 목표 달성은 별도로 확인한다. [Claude 비교 결과](../benchmarks/runs/20261003-haiku-warm-spare-ab.json), [사용 패턴별 결과](../benchmarks/runs/20261003-haiku-warm-spare-usage.json). 현재 기본값 Haiku 5.5의 대기 프로세스 지연(2026-10-08, CLI 2.1.293, 20개 표본, 프롬프트 보강 후 p50 약 0.86초, p90 약 1.32초)은 [비교 결과](../benchmarks/haiku-45-vs-55-summary.md)를 따른다.
 
 이전 측정(2026-09-19, CLI 2.1.278 단발 실행)의 같은 짧은 문장 3개는 Luna 약 3.62–4.85초, Haiku 4.5 약 2.39–2.50초였다. [Luna 결과](../benchmarks/runs/20260919-luna-revalidation.json), [Haiku 결과](../benchmarks/runs/20260919-haiku-validation.json).
+
+## Antigravity CLI (Gemini) 준비
+
+Gemini 번역은 Google AI 구독(`Google AI Pro` / `Ultra`)으로 로그인한 공식 Antigravity CLI(`agy` 1.5.0 이상, 검증 버전 1.5.29)의 ACP 경로(`agy acp --stdio`)를 사용한다. 별도 API 키 과금이나 다른 제공자로 자동 전환하지 않는다.
+
+deepK는 새 ACP 프로세스를 띄울 때 아래 순서로 후보를 찾고 `--version`을 실행해 확인한다(1.5.0 미만 제외).
+
+1. 지정 경로 `geminiExecutablePath`: 있으면 이것만 쓴다. 실행·버전 확인에 실패하면 다른 경로로 넘어가지 않고 오류를 안내한다.
+2. 환경 변수 `AGY_EXECUTABLE`, `ANTIGRAVITY_CLI_PATH`(개발·테스트용).
+3. 사용자 설치 위치: `~/.local/bin/agy`, `/opt/homebrew/bin/agy`, `/usr/local/bin/agy`, `/Applications/Antigravity.app/Contents/Resources/app/bin/agy`, `~/Applications/Antigravity.app/Contents/Resources/app/bin/agy`.
+4. 현재 프로세스 `PATH`의 각 디렉터리.
+
+실행 시에는 `~/.gemini/` 아래의 격리된 임시 데이터 디렉터리(`--app-data-dir`), `--disable-telemetry`, `--include-default-customizations=false`, `--sandbox`를 적용하고, `_meta.antigravity.tier`로 구독 티어를 확인한 뒤에만 번역 요청을 보낸다. 모델이 도구 호출이나 권한·파일 접근을 시도하면 즉시 세션을 취소한다.
+
+```sh
+# 지정
+defaults write com.deepk.app.dev geminiExecutablePath -string "$HOME/.local/bin/agy"
+# 해제(자동 탐색으로 복귀)
+defaults delete com.deepk.app.dev geminiExecutablePath
+```
 
 ## 보내는 내용과 실행 환경
 

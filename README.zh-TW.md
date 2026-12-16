@@ -4,7 +4,7 @@
 
 [한국어](README.md) · [English](README.en.md) · [日本語](README.ja.md) · 繁體中文
 
-選取文字後**連按兩次 ⌘C** 即可翻譯的 Mac 選單列 App，使用您既有的 ChatGPT 或 Claude 訂閱。
+選取文字後**連按兩次 ⌘C** 即可翻譯的 Mac 選單列 App，使用您既有的 ChatGPT、Claude 或 Google AI（Gemini）訂閱。
 
 > 開發中功能：日文、台灣繁體中文及簡體中文的文字翻譯。公開的 Homebrew 版本可能尚未包含此功能。圖片 OCR 的語言支援範圍另計。
 
@@ -16,7 +16,7 @@
 brew install --cask Geuni620/tap/deepk
 ```
 
-依照[開發說明](docs/development.md)，在 Codex CLI 使用 ChatGPT 帳號登入，或在 Claude Code 使用訂閱帳號登入。接著在 deepK 設定中選擇服務並確認連線。不會自動切換至額外付費 API；各服務的訂閱條款與用量限制仍適用。
+依照[開發說明](docs/development.md)，在 Codex CLI 使用 ChatGPT 帳號登入、在 Claude Code 使用訂閱帳號登入，或在 Antigravity CLI（`agy`）使用 Google AI 訂閱帳號登入。接著在 deepK 設定中選擇服務並確認連線。不會自動切換至額外付費 API；各服務的訂閱條款與用量限制仍適用。
 
 ## 使用翻譯
 

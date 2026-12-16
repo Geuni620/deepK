@@ -23,7 +23,7 @@ From 0.3.0, deepK checks for new versions once a day and offers optional update 
 brew install --cask Geuni620/tap/deepk
 ```
 
-Select text in any app and press **⌘C twice** to open the translation window. When the copied data includes image information, text and images are imported into the same window. Text translations can be copied or explicitly inserted back where you were typing. deepK translates between Korean and English through Codex CLI signed in with ChatGPT, or Claude Code signed in with a Claude subscription. See [Text and image translation](#text-and-image-translation) for image workflows.
+Select text in any app and press **⌘C twice** to open the translation window. When the copied data includes image information, text and images are imported into the same window. Text translations can be copied or explicitly inserted back where you were typing. deepK translates through Codex CLI signed in with ChatGPT, Claude Code signed in with a Claude subscription, or Antigravity CLI (`agy`) signed in with a Google AI subscription for Gemini. See [Text and image translation](#text-and-image-translation) for image workflows.
 
 ![Translation window](docs/screenshots/translation-result.png)
 
@@ -45,7 +45,7 @@ Download `deepK-distribution-*.zip` from the [latest release](https://github.com
 shasum -a 256 deepK-distribution-*.zip
 ```
 
-After installing, install [Codex CLI](docs/development.md#codex-cli-준비) or [Claude Code](docs/development.md#claude-code-준비) for translation, sign in with your subscription account on this Mac, and follow [First run](#first-run). Your provider's subscription terms and usage limits still apply.
+After installing, install [Codex CLI](docs/development.md#codex-cli-준비), [Claude Code](docs/development.md#claude-code-준비), or [Antigravity CLI (Gemini)](docs/development.md#antigravity-cli-gemini-준비) for translation, sign in with your subscription account on this Mac, and follow [First run](#first-run). Your provider's subscription terms and usage limits still apply.
 
 **Update and uninstall**
 
@@ -55,7 +55,7 @@ After installing, install [Codex CLI](docs/development.md#codex-cli-준비) or [
 
 ## Status
 
-The current release is [v0.5.0](https://github.com/Geuni620/deepK/releases/tag/v0.5.0), and deepK is in an early release stage. Translation speed depends on the provider, model, and input.
+The current release is [v0.6.0](https://github.com/Geuni620/deepK/releases/tag/v0.6.0), and deepK is in an early release stage. Translation speed depends on the provider, model, and input.
 
 - Text input with automatic translation, automatic or manual language direction
 - Selected text and images in the same window; on-device OCR sends only text to the chosen provider
@@ -71,7 +71,7 @@ The current release is [v0.5.0](https://github.com/Geuni620/deepK/releases/tag/v
 deepK lives in the menu bar. Launching it does not add a Dock icon; it adds an icon to the menu bar at the top right of the screen. On first launch, if the shortcut permission is not ready yet, the Settings window opens once.
 
 1. Open deepK from Applications, or run `open /Applications/deepK.app` in Terminal, then find the deepK icon in the menu bar.
-2. Open Settings from the menu bar, choose Codex or Claude Code, and check the connection.
+2. Open Settings from the menu bar, choose Codex, Claude Code, or Gemini, and check the connection.
 3. In Settings → General → Permissions, click “설정 열기…” (Open Settings…) for Input Monitoring. Drag the deepK icon from the guide window that opens into the System Settings list and turn on the switch. Allow Accessibility, which is needed to insert back into the original app, the same way.
 4. Select text in another app and press ⌘C twice. You can also type text directly.
 5. Review the translation, then copy or insert it. Quit from the menu or with ⌘Q.
@@ -101,7 +101,7 @@ When screen capture requests it, use “화면 기록 허용” (Allow Screen Re
 Image translation uses the **existing deepK translation window**.
 
 1. Select text and images on a web page, then press ⌘C twice. If the browser includes image information in the copied data, it is imported without another paste step. This path uses copied HTML from Chromium browsers such as Chrome.
-2. Review the source and result in the same window. The Mac recognizes the image's text, and your selected Codex or Claude CLI translates it. Unreadable images do not prevent processing the available text and other images.
+2. Review the source and result in the same window. The Mac recognizes the image's text, and your selected Codex, Claude, or Gemini (Antigravity) CLI translates it. Unreadable images do not prevent processing the available text and other images.
 3. If an image is left out of the copy or the screen cannot be copied, click the screen-region icon at the top of the translation window (tooltip: “화면에서 이미지 가져오기”, Import image from screen) and drag a rectangle. Releasing the drag captures it once; Esc cancels. Use “다시 읽기” (Read again) when content changes in the same location.
 
 You can also use ⌘V in the deepK translation window when an image is already on the clipboard.
@@ -152,6 +152,7 @@ The script quits only a running `deepK Dev`, then builds, signs, and launches th
 
 - [Set up Codex CLI](docs/development.md#codex-cli-준비)
 - [Set up Claude Code](docs/development.md#claude-code-준비): the app's install script needs Node.js and npm.
+- [Set up Antigravity CLI (Gemini)](docs/development.md#antigravity-cli-gemini-준비): requires `agy` 1.5.0 or later signed in with a Google AI subscription (`Pro` / `Ultra`).
 - To update later: `git pull --ff-only`, then `./scripts/build-and-run.sh`
 
 Image background restoration can use a local model included in the app bundle. Development builds without that model may keep regions they cannot restore as original. See the [distribution guide](docs/distribution.md) for bundling and the [image model notices](experiments/image-translation/THIRD-PARTY-NOTICES.md) for provenance and separate notices.

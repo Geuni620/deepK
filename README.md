@@ -23,7 +23,7 @@
 brew install --cask Geuni620/tap/deepk
 ```
 
-다른 앱에서 텍스트를 선택하고 **⌘C를 두 번** 누르면 번역 창이 열립니다. 복사 데이터에 이미지 정보가 포함되면 글과 이미지도 같은 창으로 가져옵니다. 글 번역문은 복사하거나 원래 입력 위치에 명시적으로 삽입할 수 있습니다. ChatGPT로 로그인한 Codex CLI 또는 Claude 구독으로 로그인한 Claude Code를 사용해 한국어와 영어를 번역합니다. [이미지 사용법](#글과-이미지-번역)도 확인하세요.
+다른 앱에서 텍스트를 선택하고 **⌘C를 두 번** 누르면 번역 창이 열립니다. 복사 데이터에 이미지 정보가 포함되면 글과 이미지도 같은 창으로 가져옵니다. 글 번역문은 복사하거나 원래 입력 위치에 명시적으로 삽입할 수 있습니다. ChatGPT로 로그인한 Codex CLI, Claude 구독으로 로그인한 Claude Code, 또는 Google AI 구독으로 로그인한 Antigravity CLI(`agy`, Gemini)를 사용해 번역합니다. [이미지 사용법](#글과-이미지-번역)도 확인하세요.
 
 ![번역 화면](docs/screenshots/translation-result.png)
 
@@ -45,7 +45,7 @@ brew install --cask Geuni620/tap/deepk
 shasum -a 256 deepK-distribution-*.zip
 ```
 
-설치 후 번역에 사용할 [Codex CLI](docs/development.md#codex-cli-준비) 또는 [Claude Code](docs/development.md#claude-code-준비)를 설치하고, 이 Mac에서 구독 계정으로 로그인한 뒤 [처음 사용할 때](#처음-사용할-때)를 따릅니다. 제공자의 구독 조건과 사용량 제한은 별도로 적용됩니다.
+설치 후 번역에 사용할 [Codex CLI](docs/development.md#codex-cli-준비), [Claude Code](docs/development.md#claude-code-준비), 또는 [Antigravity CLI(Gemini)](docs/development.md#antigravity-cli-gemini-준비)를 설치하고, 이 Mac에서 구독 계정으로 로그인한 뒤 [처음 사용할 때](#처음-사용할-때)를 따릅니다. 제공자의 구독 조건과 사용량 제한은 별도로 적용됩니다.
 
 **업데이트와 삭제**
 
@@ -55,7 +55,7 @@ shasum -a 256 deepK-distribution-*.zip
 
 ## 현재 상태
 
-현재 정식 배포는 [v0.5.0](https://github.com/Geuni620/deepK/releases/tag/v0.5.0)이며 초기 배포 단계의 앱입니다. 번역 속도는 제공자·모델·입력에 따라 달라집니다.
+현재 정식 배포는 [v0.6.0](https://github.com/Geuni620/deepK/releases/tag/v0.6.0)이며 초기 배포 단계의 앱입니다. 번역 속도는 제공자·모델·입력에 따라 달라집니다.
 
 - 원문 입력과 자동 번역, 자동·수동 언어 방향 선택
 - 선택한 글·이미지를 같은 창에 가져오기, Mac에서 OCR 후 선택한 제공자에게 글자만 전달
@@ -71,7 +71,7 @@ shasum -a 256 deepK-distribution-*.zip
 deepK는 메뉴 막대에 상주하는 앱입니다. 실행해도 Dock 아이콘은 나타나지 않고, 화면 오른쪽 위 메뉴 막대에 아이콘이 추가됩니다. 처음 실행했을 때 단축키 권한이 준비되지 않았으면 설정 창이 한 번 열립니다.
 
 1. 응용 프로그램 폴더에서 deepK를 열거나 터미널에서 `open /Applications/deepK.app`을 실행한 뒤, 메뉴 막대의 deepK 아이콘을 찾습니다.
-2. 메뉴 막대에서 설정을 열고 Codex 또는 Claude Code를 선택한 뒤 연결을 확인합니다.
+2. 메뉴 막대에서 설정을 열고 Codex, Claude Code, 또는 Gemini를 선택한 뒤 연결을 확인합니다.
 3. 설정 → 일반 → 권한에서 입력 모니터링의 ‘설정 열기…’를 누릅니다. 함께 열리는 안내 창의 deepK 아이콘을 시스템 설정 목록으로 끌어다 놓고 스위치를 켭니다. 원래 위치 삽입에 필요한 손쉬운 사용 권한도 같은 방법으로 허용합니다.
 4. 다른 앱에서 텍스트를 선택하고 ⌘C를 두 번 누릅니다. 직접 입력으로도 번역할 수 있습니다.
 5. 번역문을 확인한 뒤 복사하거나 삽입합니다. 앱 종료는 메뉴의 종료 또는 ⌘Q입니다.
@@ -101,7 +101,7 @@ deepK는 메뉴 막대에 상주하는 앱입니다. 실행해도 Dock 아이콘
 이미지 번역도 **기존 deepK 번역창**에서 처리합니다.
 
 1. 웹페이지에서 글과 이미지를 함께 선택하고 ⌘C를 두 번 누릅니다. 브라우저가 이미지 정보를 복사 데이터에 포함했다면 별도 붙여넣기 없이 가져옵니다. 이 경로는 Chrome 등 Chromium 계열의 복사 HTML을 사용합니다.
-2. 같은 창에서 원문과 번역 결과를 확인합니다. 이미지는 이 Mac에서 글자를 읽고, 선택한 Codex 또는 Claude CLI가 인식한 글자를 번역합니다. 불러오지 못한 이미지가 있어도 읽을 수 있는 글과 다른 이미지는 계속 처리합니다.
+2. 같은 창에서 원문과 번역 결과를 확인합니다. 이미지는 이 Mac에서 글자를 읽고, 선택한 Codex, Claude, 또는 Gemini(Antigravity) CLI가 인식한 글자를 번역합니다. 불러오지 못한 이미지가 있어도 읽을 수 있는 글과 다른 이미지는 계속 처리합니다.
 3. 이미지가 선택·복사에서 빠지거나 복사할 수 없는 화면이면, 번역창 상단의 화면 영역 아이콘(도움말: ‘화면에서 이미지 가져오기’)을 누르고 범위를 드래그합니다. 드래그를 놓으면 한 번 캡처하며 Esc로 취소합니다. 같은 위치의 내용이 바뀌면 ‘다시 읽기’를 누릅니다.
 
 이미 이미지가 클립보드에 있다면 deepK 번역창에서 ⌘V로 가져올 수도 있습니다.
@@ -152,6 +152,7 @@ cd deepK
 
 - [Codex CLI 준비](docs/development.md#codex-cli-준비)
 - [Claude Code 준비](docs/development.md#claude-code-준비): 앱 전용 설치 스크립트에는 Node.js와 npm이 필요합니다.
+- [Antigravity CLI(Gemini) 준비](docs/development.md#antigravity-cli-gemini-준비): Google AI 구독(`Pro` / `Ultra`) 로그인과 `agy` 1.5.0 이상이 필요합니다.
 - 이후 업데이트: `git pull --ff-only` 후 `./scripts/build-and-run.sh`
 
 이미지 배경 복원은 앱 번들에 포함된 로컬 모델을 사용할 수 있습니다. 모델이 없는 개발 빌드에서는 복원할 수 없는 영역을 원본으로 유지할 수 있습니다. 모델 포함 배포 절차는 [배포 안내](docs/distribution.md), 출처와 별도 고지는 [이미지 모델 고지](experiments/image-translation/THIRD-PARTY-NOTICES.md)를 참고하세요.
