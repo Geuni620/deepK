@@ -404,8 +404,9 @@ final class AppModel: NSObject, NSWindowDelegate {
                   !NSApp.windows.contains(where: { $0.attachedSheet != nil }) else { return false }
             return presentUpdateNotice(release)
         }
-        updates.onTerminateForRelaunch = {
-            NSApp.terminate(nil)
+        updates.onTerminateForRelaunch = { [weak self] in
+            self?.updateNotice.dismiss()
+            self?.requestAppTermination()
         }
         updates.start()
         monitor.onDiagnostic = { [weak self] state in
@@ -1602,7 +1603,22 @@ final class AppModel: NSObject, NSWindowDelegate {
             feedback = DKLocalized("deepK를 다시 열지 못했습니다. 직접 다시 열어 주세요")
             return
         }
-        NSApp.terminate(nil)
+        requestAppTermination()
+    }
+
+    /// `@MainActor` Task(`dispatch_main_queue`) 실행 프레임 안에서 `NSApp.terminate(nil)`을 바로 호출하면
+    /// `applicationShouldTerminate`가 `.terminateLater`를 반환했을 때 중첩 모달 런루프가 `dispatch_main_queue`를 막아
+    /// 종료 정리 Task와 타임아웃이 교착된다. 메인 `RunLoop`의 `.default` 모드로 넘겨 직렬 큐 프레임 및
+    /// 메뉴 추적(`.eventTracking`)·모달 세션(`.modalPanel`) 밖에서 종료를 시작한다.
+    private func requestAppTermination() {
+        if NSApp.modalWindow != nil {
+            NSApp.abortModal()
+        }
+        RunLoop.main.perform(inModes: [.default]) {
+            MainActor.assumeIsolated {
+                NSApp.terminate(nil)
+            }
+        }
     }
 
     func openLoginItemSettings() {
@@ -1906,6 +1922,6 @@ final class AppModel: NSObject, NSWindowDelegate {
     }
 
     @objc private func quit() {
-        NSApp.terminate(nil)
+        requestAppTermination()
     }
 }
