@@ -50,7 +50,7 @@ public actor GeminiTranslationClient {
             translationTimeout: TimeInterval = 90,
             modelCacheTTL: TimeInterval = 30,
             clientName: String = "deepK",
-            clientVersion: String = "0.6.0",
+            clientVersion: String = "0.6.1",
             prewarmEnabled: Bool = true,
             prewarmLifetime: TimeInterval = 600,
             prewarmIdleTimeout: TimeInterval = 1800,

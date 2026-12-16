@@ -109,20 +109,28 @@ final class AppUpdateNotice: NSObject, NSWindowDelegate {
         panel.orderFrontRegardless()
     }
 
+    nonisolated static func allowsWindowClose(for state: AppUpdateInstallState) -> Bool {
+        switch state {
+        case .verifying, .installing:
+            return false
+        case .idle, .checking, .downloading, .relaunching, .failed:
+            return true
+        }
+    }
+
     func dismiss() {
         if updates?.installState.canCancel == true {
             updates?.cancelInstall()
         }
+        panel?.delegate = nil
         panel?.orderOut(nil)
         panel = nil
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        // Prevent dismissing mid-swap/relaunch so the user always sees installation complete.
-        if let state = updates?.installState, state.isBusy && !state.canCancel {
-            return false
-        }
-        return true
+        // Only block manual dismissal mid-verification/swap; relaunching must remain closable.
+        guard let state = updates?.installState else { return true }
+        return Self.allowsWindowClose(for: state)
     }
 
     func windowWillClose(_ notification: Notification) {

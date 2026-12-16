@@ -56,6 +56,7 @@ enum DeepKApp {
 final class DeepKApplicationDelegate: NSObject, NSApplicationDelegate {
     private var terminating = false
     private var terminationReplied = false
+    private var terminationFailsafeTimer: Timer?
     func applicationDidFinishLaunching(_ notification: Notification) {
         installApplicationMenu()
         AppModel.shared.start()
@@ -91,16 +92,25 @@ final class DeepKApplicationDelegate: NSObject, NSApplicationDelegate {
             await AppModel.shared.shutdown()
             finishTermination(sender)
         }
-        // 외부 CLI 정리가 지연돼도 앱 종료가 무기한 멈추지 않게 한다.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in
-            finishTermination(sender)
+        // 외부 CLI 정리가 지연되거나 dispatch_main_queue가 막혀도 앱 종료가 무기한 멈추지 않게 한다.
+        // NSApp.terminate(.terminateLater)의 중첩 모달 런루프에서도 동작하도록 RunLoop.main 타이머를 사용한다.
+        let timer = Timer(timeInterval: 2, repeats: false) { [weak self, weak sender] _ in
+            MainActor.assumeIsolated {
+                guard let self, let sender else { return }
+                self.finishTermination(sender)
+            }
         }
+        terminationFailsafeTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+        RunLoop.main.add(timer, forMode: .modalPanel)
         return .terminateLater
     }
 
     private func finishTermination(_ sender: NSApplication) {
         guard !terminationReplied else { return }
         terminationReplied = true
+        terminationFailsafeTimer?.invalidate()
+        terminationFailsafeTimer = nil
         sender.reply(toApplicationShouldTerminate: true)
     }
 
