@@ -4,7 +4,7 @@
 
 [한국어](README.md) · [English](README.en.md) · 日本語 · [繁體中文](README.zh-TW.md)
 
-選択した文章を **⌘Cで2回コピー**すると翻訳するMacメニューバーアプリです。既存のChatGPTまたはClaudeのサブスクリプションを使用します。
+選択した文章を **⌘Cで2回コピー**すると翻訳するMacメニューバーアプリです。既存のChatGPT、Claude、またはGoogle AI（Gemini）のサブスクリプションを使用します。
 
 > 開発中の機能：日本語・台湾の繁体字中国語・簡体字中国語のテキスト翻訳。公開済みのHomebrew版にはまだ含まれていない場合があります。画像OCRの対応言語とは別です。
 
@@ -16,7 +16,7 @@ Apple Silicon Mac、macOS 15以降が必要です。公開版のインストー�
 brew install --cask Geuni620/tap/deepk
 ```
 
-[開発手順](docs/development.md)に従い、Codex CLIにChatGPTアカウントで、またはClaude Codeに契約アカウントでログインします。deepKの設定でサービスを選び、接続を確認してください。追加の有料APIには自動切り替えしません。各サービスの利用条件と使用量制限が適用されます。
+[開発手順](docs/development.md)に従い、Codex CLIにChatGPTアカウントで、Claude Codeに契約アカウントで、またはAntigravity CLI（`agy`）にGoogle AIサブスクリプションアカウントでログインします。deepKの設定でサービスを選び、接続を確認してください。追加の有料APIには自動切り替えしません。各サービスの利用条件と使用量制限が適用されます。
 
 ## 翻訳する
 
