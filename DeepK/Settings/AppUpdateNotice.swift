@@ -118,6 +118,37 @@ final class AppUpdateNotice: NSObject, NSWindowDelegate {
         }
     }
 
+    /// `@MainActor` Task(`dispatch_main_queue`) 실행 프레임 안에서 `NSApp.terminate(nil)`을 바로 호출하면
+    /// `applicationShouldTerminate`가 `.terminateLater`를 반환했을 때 중첩 모달 런루프가 `dispatch_main_queue`를 막아
+    /// 종료 정리 Task와 타임아웃이 교착된다. 메인 `RunLoop`의 `.default` 모드로 넘겨 직렬 큐 프레임 및
+    /// 메뉴 추적(`.eventTracking`)·모달 세션(`.modalPanel`) 밖에서 종료를 시작한다.
+    static func requestDeferredTermination(on application: NSApplication = NSApp) {
+        if application.modalWindow != nil {
+            application.abortModal()
+        }
+        RunLoop.main.perform(inModes: [.default]) {
+            MainActor.assumeIsolated {
+                application.terminate(nil)
+            }
+        }
+    }
+
+    /// `NSApp.terminate(.terminateLater)`의 중첩 모달 런루프에서 `dispatch_main_queue`가 막혀도
+    /// 안전 타임아웃이 반드시 실행되도록 `RunLoop.main`의 `.common`·`.modalPanel` 모드에 타이머를 등록한다.
+    static func scheduleTerminationFailsafe(
+        timeout: TimeInterval = 2,
+        onFire: @escaping @MainActor @Sendable () -> Void
+    ) -> Timer {
+        let timer = Timer(timeInterval: timeout, repeats: false) { _ in
+            MainActor.assumeIsolated {
+                onFire()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        return timer
+    }
+
     func dismiss() {
         if updates?.installState.canCancel == true {
             updates?.cancelInstall()
