@@ -1229,6 +1229,9 @@ public final class TranslationStore {
         let recognizer = NLLanguageRecognizer()
         recognizer.processString(prose)
         guard let detected = detectedLanguage(in: prose), detected != language else { return false }
+        // A Spanish block is no reason to re-detect the whole source: the recognizer reads a short Korean or
+        // English paragraph plus Spanish as Spanish, and the paragraph would go out as es→ko. The block keeps the pair.
+        if detected == .spanish { return false }
         // Shared Han text is not evidence of a change between Chinese writing systems.
         if detected.rawValue.hasPrefix("zh"), language.rawValue.hasPrefix("zh") { return false }
         // CJK detection already passed the confidence gate, including acronym-filtered prose.

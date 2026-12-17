@@ -354,7 +354,11 @@ enum IncrementalTranslationTests {
         let korean = "오늘 회의 자료를 준비해 주세요.", koreanT = "Please prepare today's meeting materials."
         // Measured on macOS 26: unfenced `kubectl get pods -n prod` is English at 0.585, under the 0.8 threshold.
         let cases = [(english, englishT, "```bash\nkubectl get pods -n prod\n```"), (english, englishT, "x = 1 | y"),
-                     (korean, koreanT, "```\nkubectl get pods\n```"), (korean, koreanT, "kubectl get pods -n prod")]
+                     (korean, koreanT, "```\nkubectl get pods\n```"), (korean, koreanT, "kubectl get pods -n prod"),
+                     // A + Spanish reads as Spanish to the recognizer; the block must not send A out again as es→ko.
+                     (korean, koreanT, "Error: no se pudo conectar con el servidor"),
+                     (korean, koreanT, "SELECT nombre, apellido FROM usuarios WHERE edad > 30;"),
+                     (english, englishT, "Error: no se pudo conectar con el servidor")]
         for (first, translation, block) in cases {
             let probe = TranslationProbe(), store = make(probe)
             store.invokeCopiedText(first)
