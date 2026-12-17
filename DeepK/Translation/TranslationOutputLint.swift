@@ -137,7 +137,7 @@ enum TranslationOutputLint {
             case "ko":
                 // 한국어 결과에 한자·가나가 나오면 원문에 있던 문자일 때만 허용한다.
                 return (isHan(scalar) || isKana(scalar)) && !plainSource.unicodeScalars.contains(scalar)
-            case "en":
+            case "en", "es":
                 // 자음·모음 단독 문자(ㅋㅋ, ㅠㅠ, ㄷㄷ 등)는 단어가 아닌 감정 표현이므로 허용한다.
                 // 문자 단위 규칙의 한계와 재설계는 issue #47에서 다룬다.
                 return (isHangul(scalar) && !isCompatibilityJamo(scalar)) || isHan(scalar) || isKana(scalar)
@@ -786,6 +786,8 @@ enum TranslationOutputLint {
             switch language {
             case "ko": isHangul(scalar)
             case "en": ("a"..."z").contains(scalar) || ("A"..."Z").contains(scalar)
+            // Spanish shares the Latin letters with English, so en↔es never counts as an echo (like shared Han).
+            case "es": ("a"..."z").contains(scalar) || ("A"..."Z").contains(scalar) || "áéíóúüñÁÉÍÓÚÜÑ".unicodeScalars.contains(scalar)
             case "ja": isKana(scalar) || isHan(scalar)
             case "zh", "zh-Hant", "zh-Hans": isHan(scalar)
             default: false
