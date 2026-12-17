@@ -123,7 +123,11 @@ private enum TranslationStoreTests {
             ("這個軟體可以翻譯日文，並保留段落格式。", .traditionalChinese),
             ("这个软件可以翻译日文，并保留段落格式。", .simplifiedChinese),
             ("今日はAPIの設定を確認します。", .japanese),
-            ("這個 API 支援 JSON 回應。", .traditionalChinese)
+            ("這個 API 支援 JSON 回應。", .traditionalChinese),
+            ("Versión 3.0 de Metro Madrid 4D: metromadrid4d.vercel.app\n-Combinación Github + Vercel + Neon para su implementación\n-Añadida una calculadora de rutas", .spanish),
+            ("Hemos publicado la versión 3.0 de Metro Madrid 4D, que ahora funciona con GitHub, Vercel y Neon. También hemos añadido una calculadora de rutas para que puedas planificar tus viajes por la ciudad. Check it out and tell us what you think.", .spanish),
+            ("Hola mundo", .spanish),
+            ("The route calculator is live. Elige tu estación de origen. Then pick your destination. Y el mapa te muestra el camino más rápido. It also shows transfers.", .spanish)
         ]
         for (text, language) in samples {
             require(TranslationStore.detectedLanguage(in: text) == language, "detect multilingual sample: \(text)")
@@ -143,6 +147,10 @@ private enum TranslationStoreTests {
         require(TranslationLanguage.preferred(in: ["zh-TW"]) == .traditionalChinese, "Taiwan default")
         require(TranslationLanguage.preferred(in: ["zh-Hans-CN"]) == .simplifiedChinese, "simplified default")
         require(TranslationLanguage.preferred(in: ["fr", "ja-JP"]) == .japanese, "first supported preference")
+        require(TranslationLanguage.preferred(in: ["es-ES"]) == .spanish, "Spanish default")
+        require(TranslationLanguage.selectable.contains(.spanish) && TranslationLanguage.spanish.title == "Español", "Spanish is offered")
+        require(TranslationStore.detectedLanguage(in: "We just released version 3.0 of Metro Madrid 4D. The project now runs on GitHub, Vercel and Neon. Además, hemos añadido una calculadora de rutas para planificar tus viajes por la ciudad. Let us know what you think in the comments.") == .english,
+                "a mostly English text with one Spanish sentence stays English")
         let suite = "deepk.languages.tests." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -773,7 +781,7 @@ private enum TranslationStoreTests {
         }
 
         // Neither a confident Latin-language result nor a non-Latin alphabet is coerced to English.
-        for input in ["Hola mundo", "Bonjour tout le monde", "Jeg er veldig glad", "Привет мир", "مرحبا بالعالم", "12345 — !"] {
+        for input in ["Olá mundo", "Bonjour tout le monde", "Jeg er veldig glad", "Привет мир", "مرحبا بالعالم", "12345 — !"] {
             let probe = TranslationProbe(), store = makeStore(probe: probe, engineReady: true)
             store.invokeCopiedText(input)
             require(store.status == .error(.unsupportedLanguage), "unsupported input stays unsupported: \(input)")

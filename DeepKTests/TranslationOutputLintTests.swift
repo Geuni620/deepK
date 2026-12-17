@@ -30,6 +30,7 @@ struct TranslationOutputLintTests {
         keepsTranslationTalkFromTheSource()
         keepsACLReferencesOutOfTheEchoDecision()
         streamSkipsALogLineTheTranslationFences()
+        checksSpanish()
         print("TranslationOutputLintTests passed")
     }
 
@@ -88,6 +89,21 @@ struct TranslationOutputLintTests {
         let english = "Translation: Please do not close the original window."
         require(Lint.removingPreamble(from: english, source: "원래 창을 닫지 말아 주세요.") == "Please do not close the original window.",
                 "an English label preamble is fixable too")
+    }
+
+    /// Spanish reads like English for the Hangul/CJK check; echo is judged only against a non-Latin target.
+    private static func checksSpanish() {
+        let source = "Hemos publicado la versión 3.0 de Metro Madrid 4D, que ahora funciona con GitHub, Vercel y Neon."
+        require(Lint.EchoProbe(source: source, sourceLanguage: "es", targetLanguage: "ko").count == 1, "a Spanish sentence is an echo candidate for Korean")
+        require(hasSourceEcho(source, source, from: "es", to: "ko"), "Spanish left untranslated in a Korean result is an echo")
+        require(!hasSourceEcho(source, "Metro Madrid 4D 3.0 버전을 출시했습니다. 이제 GitHub, Vercel, Neon과 함께 작동합니다.", from: "es", to: "ko"),
+                "a Korean translation of Spanish is not an echo")
+        require(Lint.EchoProbe(source: source, sourceLanguage: "es", targetLanguage: "en").count == 0, "es→en shares Latin letters, so it is not judged")
+        require(Lint.EchoProbe(source: longSource, sourceLanguage: "en", targetLanguage: "es").count == 0, "en→es shares Latin letters, so it is not judged")
+        let leaked = Lint.lint(source: "회의는 3시에 시작합니다.", output: "La reunión 시작 a las 3.", sourceLanguage: "ko", targetLanguage: "es")
+        require(leaked.map(\.rule) == [.foreignScript], "Korean left in a Spanish result must be reported: \(leaked)")
+        let clean = Lint.lint(source: "회의는 3시에 시작합니다.", output: "La reunión empieza a las 3.", sourceLanguage: "ko", targetLanguage: "es")
+        require(clean.isEmpty, "accented Spanish output is clean: \(clean)")
     }
 
     private static func catchesForeignScript() {

@@ -6,7 +6,7 @@ From 0.3.0, deepK checks for new versions once a day and offers optional update 
 
 <h1 align="center">deepK</h1>
 
-> In development: text translation now includes Japanese, Traditional Chinese (Taiwan), and Simplified Chinese. These changes are not yet in the Homebrew release. The default target follows your system language and can be changed in Settings. When the source matches the default target, English is used; English-to-English asks you to choose another target. Image OCR language coverage is separate.
+> In development: text translation now includes Japanese, Traditional Chinese (Taiwan), Simplified Chinese, and Spanish. These changes are not yet in the Homebrew release. The default target follows your system language and can be changed in Settings. When the source matches the default target, English is used; English-to-English asks you to choose another target. Image OCR language coverage is separate.
 
 <p align="center"><a href="README.md">한국어</a> · <b>English</b> · <a href="README.ja.md">日本語</a> · <a href="README.zh-TW.md">繁體中文</a></p>
 <p align="center"><b>A Mac menu bar app for text and image translation, using the AI subscription you already have. Select text and press ⌘C twice.</b></p>

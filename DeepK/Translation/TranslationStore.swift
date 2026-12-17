@@ -8,10 +8,11 @@ public enum TranslationLanguage: String, CaseIterable, Codable, Sendable {
     case japanese = "ja"
     case traditionalChinese = "zh-Hant"
     case simplifiedChinese = "zh-Hans"
+    case spanish = "es"
     /// Source-only: Chinese is certain, its writing system is not.
     case chinese = "zh"
 
-    public static let selectable: [Self] = [.korean, .english, .japanese, .traditionalChinese, .simplifiedChinese]
+    public static let selectable: [Self] = [.korean, .english, .japanese, .traditionalChinese, .simplifiedChinese, .spanish]
     public var title: String {
         switch self {
         case .english: "English"
@@ -19,6 +20,7 @@ public enum TranslationLanguage: String, CaseIterable, Codable, Sendable {
         case .japanese: "日本語"
         case .traditionalChinese: "繁體中文（台灣）"
         case .simplifiedChinese: "简体中文"
+        case .spanish: "Español"
         case .chinese: "中文"
         }
     }
@@ -30,6 +32,7 @@ public enum TranslationLanguage: String, CaseIterable, Codable, Sendable {
         case .chinese: "Chinese (writing system undetermined)"
         case .korean: "Korean (한국어)"
         case .english: "English"
+        case .spanish: "Spanish"
         }
     }
     public static func preferred(in identifiers: [String]) -> Self {
