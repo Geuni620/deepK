@@ -149,6 +149,7 @@ private enum TranslationStoreTests {
         require(TranslationLanguage.preferred(in: ["fr", "ja-JP"]) == .japanese, "first supported preference")
         require(TranslationLanguage.preferred(in: ["es-ES"]) == .spanish, "Spanish default")
         require(TranslationLanguage.selectable.contains(.spanish) && TranslationLanguage.spanish.title == "Español", "Spanish is offered")
+        require(TranslationLanguage.spanish.promptName == "Spanish", "the model is told the language is Spanish")
         require(TranslationStore.detectedLanguage(in: "We just released version 3.0 of Metro Madrid 4D. The project now runs on GitHub, Vercel and Neon. Además, hemos añadido una calculadora de rutas para planificar tus viajes por la ciudad. Let us know what you think in the comments.") == .english,
                 "a mostly English text with one Spanish sentence stays English")
         let suite = "deepk.languages.tests." + UUID().uuidString

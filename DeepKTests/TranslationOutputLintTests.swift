@@ -104,6 +104,9 @@ struct TranslationOutputLintTests {
         require(leaked.map(\.rule) == [.foreignScript], "Korean left in a Spanish result must be reported: \(leaked)")
         let clean = Lint.lint(source: "회의는 3시에 시작합니다.", output: "La reunión empieza a las 3.", sourceLanguage: "ko", targetLanguage: "es")
         require(clean.isEmpty, "accented Spanish output is clean: \(clean)")
+        // Only 9 ASCII letters: the sentence is a candidate only because accented letters count as Spanish.
+        let accented = "Sí, él ganó aquí 2026 y 2027."
+        require(hasSourceEcho(accented, accented, from: "es", to: "ko"), "accented letters count toward a Spanish sentence")
     }
 
     private static func catchesForeignScript() {
