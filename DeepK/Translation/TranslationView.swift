@@ -401,6 +401,8 @@ private struct FooterBar: View {
         switch action {
         case .connectProvider:
             textAction(DKLocalized("번역 제공자 연결 설정")) { model.presentSettingsWindow() }
+        case .reconnectProvider:
+            textAction(DKLocalized("다시 로그인…")) { model.reconnectSelectedProvider() }
         case .retranslate(let enabled):
             textAction(DKLocalized("다시 번역"), enabled: enabled) { model.retranslateSelection() }
         case .retry:
@@ -478,6 +480,7 @@ extension TranslationFooterState {
         input.unresolvedEcho = store.outputNotice == .unresolvedEcho
         input.isRetryingAfterEcho = store.isRetryingAfterEcho
         input.canRetranslateWholeDocument = model.canRetranslateWholeDocument
+        if case .authenticationRequired = model.selectedProviderState { input.providerNeedsLogin = true }
         self.init(input)
     }
 }

@@ -801,7 +801,8 @@ struct FinalSettingsView: View {
     private func providerPrimaryActionTitle(_ state: ProviderState, provider: TranslationProvider) -> String {
         switch state {
         case .authenticationRequired:
-            app.providerAwaitingConfirmation.contains(provider) ? DKLocalized("연결 확인") : DKLocalized("로그인…")
+            app.providerAwaitingConfirmation.contains(provider) ? DKLocalized("연결 확인")
+                : app.hasConnectedBefore(provider) ? DKLocalized("다시 로그인…") : DKLocalized("로그인…")
         case .cliMissing: DKLocalized("설치 방법")
         case .notChecked, .failure: DKLocalized("연결 확인")
         case .connecting: DKLocalized("연결 중…")

@@ -287,6 +287,15 @@ private struct TranslationFooterStateTests {
         check(shown { $0.status = .error(.timedOut); $0.requiresRetranslation = true }.action == .retranslate(enabled: true),
               "a new selection outranks retrying the old one")
         check(shown { $0.status = .error(.timedOut); $0.newContentBelow = true }.action == .retry, "an error outranks new content")
+        // A login that expired or is missing is fixed by signing in again, not by retrying or retranslating.
+        check(shown { $0.status = .error(.provider("로그인 필요")); $0.providerNeedsLogin = true }.action == .reconnectProvider,
+              "다시 로그인 after an error caused by the login")
+        check(shown { $0.status = .error(.timedOut); $0.providerNeedsLogin = true; $0.requiresRetranslation = true }.action
+              == .reconnectProvider, "signing in again comes before retranslating")
+        check(shown { $0.status = .disconnected; $0.providerNeedsLogin = true }.action == .reconnectProvider,
+              "a provider that needs a login offers it instead of the settings")
+        check(shown { $0.status = .success; $0.canCopy = true; $0.providerNeedsLogin = true }.action == nil,
+              "a finished translation does not nag about the login")
         check(shown { $0.status = .idle; $0.hasPartialResult = true; $0.newContentBelow = true }.action == .retry,
               "a failed appended part outranks new content")
         // '전체 다시 번역' left the always-visible UI; it stays in the result context menu.

@@ -21,6 +21,8 @@ struct TranslationFooterState: Equatable {
     /// for an answer that still echoes the source after its retry, the one result the user is told to redo.
     enum Action: Equatable {
         case connectProvider
+        /// The selected provider's login expired or is missing: the error itself is fixed by signing in again.
+        case reconnectProvider
         case retranslate(enabled: Bool)
         case retry
         case revealNewContent
@@ -57,6 +59,8 @@ struct TranslationFooterState: Equatable {
         /// The first answer echoed the source and the second is on its way.
         var isRetryingAfterEcho = false
         var canRetranslateWholeDocument = false
+        /// The selected provider needs a login (expired or never made). '다시 시도' cannot fix that.
+        var providerNeedsLogin = false
     }
 
     /// The footer's left slot. Empty (nil) shows nothing until the pointer rests there and reveals `detail`.
@@ -127,6 +131,7 @@ struct TranslationFooterState: Equatable {
     }
 
     private static func action(_ input: Input) -> Action? {
+        if input.providerNeedsLogin, input.status == .disconnected || input.status.isError { return .reconnectProvider }
         if input.status == .disconnected { return .connectProvider }
         if input.requiresRetranslation {
             return .retranslate(enabled: input.engineReady && !input.isComposing && input.status != .translating)
@@ -137,5 +142,12 @@ struct TranslationFooterState: Equatable {
         if input.newContentBelow { return .revealNewContent }
         if input.unresolvedEcho { return .retranslateWholeDocument(enabled: input.canRetranslateWholeDocument) }
         return nil
+    }
+}
+
+private extension TranslationStatus {
+    var isError: Bool {
+        if case .error = self { return true }
+        return false
     }
 }
