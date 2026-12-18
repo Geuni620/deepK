@@ -21,6 +21,12 @@ THREAD_SAFETY = {}
 THREAD_TIERS = {}
 USED_THREADS = set()
 IS_PREWARM = MODE.startswith("prewarm")
+PROCESS_STARTED_AT = time.time()
+# 실제 app-server처럼 로그인 파일은 시작할 때 한 번만 읽는다. 이후 파일이 지워져도 메모리의 로그인을 답한다.
+LOGGED_IN_AT_START = (
+    MODE != "auth-file"
+    or os.path.exists(os.path.join(os.environ.get("CODEX_HOME", ""), "auth.json"))
+)
 SERVICE_TIERS = ("default", "priority")
 # 프로세스 --disable 6개와 번역 스레드에서만 끄는 자동 주입 기능 7개다. 정확히 이 키만 false여야 한다.
 DISABLED_FEATURES = {
@@ -188,7 +194,9 @@ for line in sys.stdin:
         ACCOUNT_READ_COUNT += 1
         account_file = os.environ.get("DEEPK_ACCOUNT_TYPE_FILE")
         account_type = open(account_file, encoding="utf-8").read().strip() if account_file else "chatgpt"
-        if MODE == "non-chatgpt" or (MODE == "account-switch" and ACCOUNT_READ_COUNT >= 2) or account_type == "apiKey":
+        if not LOGGED_IN_AT_START:
+            respond(request_id, {"account": None, "requiresOpenaiAuth": True})
+        elif MODE == "non-chatgpt" or (MODE == "account-switch" and ACCOUNT_READ_COUNT >= 2) or account_type == "apiKey":
             respond(
                 request_id,
                 {"account": {"type": "apiKey"}, "requiresOpenaiAuth": False},
@@ -302,11 +310,28 @@ for line in sys.stdin:
             )
             continue
 
+        # 실제 app-server처럼 인증 상태는 디스크(표시 파일)에 남는다. 다시 띄운 프로세스도 같은 오류를 두 번 내지 않는다.
+        auth_once_file = os.environ.get("DEEPK_AUTH_ERROR_ONCE_FILE")
+        if MODE == "auth-error" and auth_once_file:
+            AUTH_ERROR_SENT = os.path.exists(auth_once_file)
         if MODE == "auth-error" and not AUTH_ERROR_SENT:
             AUTH_ERROR_SENT = True
+            if auth_once_file:
+                open(auth_once_file, "w", encoding="utf-8").close()
             respond(
                 request_id,
                 error={"code": 401, "message": "authentication required"},
+            )
+            continue
+
+        # stale-auth: 표시 파일이 이 프로세스보다 나중에 생겼으면 메모리의 토큰이 낡은 것이다.
+        # 그 뒤에 띄운 프로세스는 디스크의 새 로그인을 읽어 성공한다.
+        stale_file = os.environ.get("DEEPK_STALE_AUTH_FILE")
+        if MODE == "stale-auth" and stale_file and os.path.exists(stale_file) \
+                and os.path.getmtime(stale_file) >= PROCESS_STARTED_AT:
+            respond(
+                request_id,
+                error={"code": 401, "message": "Your access token could not be refreshed. Please log in again."},
             )
             continue
 
@@ -373,8 +398,8 @@ for line in sys.stdin:
                     },
                 }
             )
-        elif MODE in ("normal", "late", "auth-error", "account-switch", "literal-echo", "mcp-removal-race", "recurring-interval") or IS_PREWARM or retried:
-            text = "안녕하세요" if MODE in ("normal", "auth-error", "account-switch", "mcp-removal-race") or retried else ("첫 번째" if TURN_COUNT == 1 else "두 번째")
+        elif MODE in ("normal", "late", "auth-error", "stale-auth", "auth-file", "account-switch", "literal-echo", "mcp-removal-race", "recurring-interval") or IS_PREWARM or retried:
+            text = "안녕하세요" if MODE in ("normal", "auth-error", "stale-auth", "auth-file", "account-switch", "mcp-removal-race") or retried else ("첫 번째" if TURN_COUNT == 1 else "두 번째")
             if IS_PREWARM:
                 text = "안녕하세요"
             if MODE == "recurring-interval":
@@ -476,6 +501,11 @@ for line in sys.stdin:
                 "loginId": "fixture-login",
             },
         )
+        # login-complete: 브라우저 로그인이 조금 뒤 끝났다고 알린다.
+        if MODE == "login-complete":
+            time.sleep(0.3)
+            send({"method": "account/login/completed",
+                  "params": {"loginId": "fixture-login", "success": True, "error": None}})
     else:
         respond(
             request_id,

@@ -40,6 +40,7 @@ def send(obj):
     sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
     sys.stdout.flush()
 
+process_started_at = time.time()
 cwd = os.getcwd()
 cwd_mode = oct(os.stat(cwd).st_mode & 0o777)
 
@@ -150,6 +151,13 @@ for raw_line in sys.stdin:
         sid = params["sessionId"]
         prompt_text = params["prompt"][0]["text"]
         log({"event": "prompt_received", "sessionId": sid, "prompt": prompt_text})
+
+        # stale_auth: 표시 파일이 이 프로세스보다 나중에 생겼으면 메모리의 토큰이 낡은 것이다.
+        stale_file = os.environ.get("FAKE_AGY_STALE_FILE")
+        if mode == "stale_auth" and stale_file and os.path.exists(stale_file) \
+                and os.path.getmtime(stale_file) >= process_started_at:
+            send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": "Authentication required"}})
+            continue
 
         if mode == "crash_on_prompt":
             marker = os.environ.get("FAKE_AGY_CRASH_ONCE_MARKER")
@@ -378,6 +386,7 @@ struct GeminiTransportTests {
         try await testToolViolationsImmediateCancelAndNoStreamingLeak(server: server, tempDir: tempDir)
         try await testProtocolEdgeCases(server: server, tempDir: tempDir)
         try await testAuthErrors(server: server, tempDir: tempDir)
+        try await testStaleTokenRecoversOnFreshProcess(server: server, tempDir: tempDir)
         try await testCrashImmediateFailureCleanupAndReconnect(server: server, tempDir: tempDir)
         try await testTimeoutSendsSessionCancel(server: server, tempDir: tempDir)
         try await testCancellationSendsSessionCancel(server: server, tempDir: tempDir)
@@ -751,6 +760,52 @@ struct GeminiTransportTests {
                 }
             }
         }
+    }
+
+    /// 연결돼 있던 ACP 프로세스의 토큰이 낡으면 새 프로세스로 한 번 다시 보내 번역을 마친다.
+    /// 새 프로세스에서도 인증 오류면 다시 보내지 않고 로그인 필요로 알린다.
+    private static func testStaleTokenRecoversOnFreshProcess(server: URL, tempDir: URL) async throws {
+        let logURL = tempDir.appendingPathComponent("stale.jsonl")
+        let staleFile = tempDir.appendingPathComponent("stale-token")
+        let client = GeminiTranslationClient(configuration: .init(
+            executableURL: URL(fileURLWithPath: "/usr/bin/python3"),
+            arguments: [server.path],
+            environment: ["FAKE_AGY_MODE": "stale_auth", "FAKE_AGY_LOG": logURL.path, "FAKE_AGY_STALE_FILE": staleFile.path],
+            requestTimeout: 10,
+            translationTimeout: 10,
+            prewarmEnabled: false
+        ))
+        let first = try await client.translate(text: "First", source: "English", target: "Korean", model: "gemini-4-hydrogen-low")
+        precondition(first == "[gemini-4-hydrogen-low] 번역 결과", "the first translation should use the live login")
+
+        try Data().write(to: staleFile)
+        let resets = SynchronizedBox(0)
+        let second = try await client.translate(
+            text: "Second", source: "English", target: "Korean", model: "gemini-4-hydrogen-low",
+            onStreamingReset: { resets.update { $0 += 1 } }
+        )
+        precondition(second == "[gemini-4-hydrogen-low] 번역 결과", "a stale token must recover on a fresh ACP process")
+        precondition(resets.get() == 1, "the retry must reset the partial stream once")
+        var startups = try readLogEvents(at: logURL).filter { ($0["event"] as? String) == "startup" }.count
+        precondition(startups == 2, "the retry must run on a fresh ACP process, got \(startups)")
+
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(3600)], ofItemAtPath: staleFile.path)
+        do {
+            _ = try await client.translate(text: "Third", source: "English", target: "Korean", model: "gemini-4-hydrogen-low")
+            await client.disconnect()
+            preconditionFailure("an expired login must fail after one fresh retry")
+        } catch let error as GeminiTranslationClient.ClientError {
+            guard case .authenticationRequired = error else {
+                await client.disconnect()
+                preconditionFailure("expected authenticationRequired, got \(error)")
+            }
+        }
+        await client.disconnect()
+        let events = try readLogEvents(at: logURL)
+        startups = events.filter { ($0["event"] as? String) == "startup" }.count
+        let prompts = events.filter { ($0["event"] as? String) == "prompt_received" }.count
+        precondition(startups == 3, "an expired login gets exactly one fresh process, got \(startups)")
+        precondition(prompts == 5, "an expired login must be retried only once, got \(prompts) prompts")
     }
 
     private static func testCrashImmediateFailureCleanupAndReconnect(server: URL, tempDir: URL) async throws {

@@ -170,6 +170,9 @@ if ARGS[0:2] == ["auth", "status"]:
     api_key_source = os.environ.get("DEEPK_CLAUDE_AUTH_API_KEY_SOURCE")
     if api_key_source:
         status["apiKeySource"] = api_key_source
+    login_expires_at = os.environ.get("DEEPK_CLAUDE_LOGIN_EXPIRES_AT")
+    if login_expires_at:
+        status["loginExpiresAt"] = login_expires_at
     print(json.dumps(status))
     raise SystemExit(0)
 

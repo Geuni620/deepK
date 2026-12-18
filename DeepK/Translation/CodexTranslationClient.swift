@@ -437,6 +437,16 @@ public actor CodexTranslationClient {
     private var requestCounter = 0
     private var didInitialize = false
     private var account: Account?
+    /// 인증 오류가 난 app-server는 메모리에 낡은 토큰을 쥐고 있을 수 있다. 다른 Codex가 토큰을 갱신했거나
+    /// 사용자가 다시 로그인해도 그 프로세스는 디스크의 새 로그인을 읽지 않으므로, 다음 연결에서 새로 띄운다.
+    private var needsFreshTransport = false
+    /// app-server를 띄울 때 본 로그인 파일(`auth.json`) 상태다. app-server는 시작할 때 읽은 로그인을 메모리에 쥐고
+    /// 파일을 다시 읽지 않아서, `codex logout`·터미널 재로그인·다른 Codex의 토큰 갱신 뒤에도 예전 계정을 답한다.
+    /// 연결을 확인하거나 번역하기 전에 파일이 바뀌었으면 새로 띄워 디스크의 로그인을 읽게 한다.
+    private var launchedAuthFile: (url: URL, stamp: AuthFileStamp)?
+    /// `account/login/completed`를 기다리는 호출이다. 알림이 먼저 오면 결과를 잠시 보관한다.
+    private var loginWaiters: [String: CheckedContinuation<Bool, Never>] = [:]
+    private var loginOutcomes: [String: Bool] = [:]
     private var cachedModels: [Model]?
     private var modelsCachedAt: UInt64?
     private var retiredTurnIDs = Set<String>()
@@ -723,6 +733,7 @@ public actor CodexTranslationClient {
 
     /// app-server를 유지하며 ChatGPT 계정을 확인한다. 명시적 갱신 요청이 없으면 기존 연결을 재사용한다.
     public func connect(forceRefresh: Bool = false) async throws {
+        restartTransportIfStale()
         if !forceRefresh, didInitialize, account != nil {
             return
         }
@@ -750,6 +761,8 @@ public actor CodexTranslationClient {
 
     /// 공식 ChatGPT 로그인 URL을 반환한다. 브라우저 인증 후 connect()로 연결을 확인한다.
     public func startChatGPTLogin() async throws -> ManagedLogin {
+        // 낡은 토큰을 쥔 프로세스에서 로그인하면 확인 단계의 재시작이 로그인 콜백을 끊는다. 먼저 새로 띄운다.
+        restartTransportIfStale()
         // 시작 실패는 시작 작업이 직접 정리한다(connect와 같은 이유).
         try await startIfNeeded()
         do {
@@ -779,6 +792,46 @@ public actor CodexTranslationClient {
             }
             throw error
         }
+    }
+
+    /// 브라우저 로그인이 끝날 때까지 기다린다. 성공이면 true, 실패·시간 초과·연결 종료면 false다.
+    /// 끝난 뒤 connect(forceRefresh:)로 계정을 다시 확인한다.
+    public func waitForLoginCompletion(loginID: String, timeout: TimeInterval) async -> Bool {
+        if let outcome = loginOutcomes.removeValue(forKey: loginID) { return outcome }
+        let timeoutTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(timeout))
+            await self?.resumeLoginWaiter(loginID: loginID, success: false)
+        }
+        defer { timeoutTask.cancel() }
+        return await withCheckedContinuation { continuation in
+            if let previous = loginWaiters.updateValue(continuation, forKey: loginID) {
+                previous.resume(returning: false)
+            }
+        }
+    }
+
+    @discardableResult
+    private func resumeLoginWaiter(loginID: String, success: Bool) -> Bool {
+        guard let waiter = loginWaiters.removeValue(forKey: loginID) else { return false }
+        waiter.resume(returning: success)
+        return true
+    }
+
+    private func finishLogin(loginID: String?, success: Bool) {
+        guard let loginID else {
+            // loginId 없는 알림은 진행 중인 모든 로그인의 결과로 본다.
+            for id in Array(loginWaiters.keys) { resumeLoginWaiter(loginID: id, success: success) }
+            return
+        }
+        if !resumeLoginWaiter(loginID: loginID, success: success) {
+            if loginOutcomes.count >= 8 { loginOutcomes.removeAll() }
+            loginOutcomes[loginID] = success
+        }
+    }
+
+    private func failLoginWaiters() {
+        for id in Array(loginWaiters.keys) { resumeLoginWaiter(loginID: id, success: false) }
+        loginOutcomes.removeAll()
     }
 
     /// 연속 번역마다 모델 목록을 조회하지 않도록 연결 내에서 잠시 캐시한다.
@@ -835,6 +888,10 @@ public actor CodexTranslationClient {
     }
 
     /// 원문을 일회성 스레드로 보내고 완료된 턴의 최종 응답만 반환한다.
+    ///
+    /// 이미 확인한 계정으로 보낸 요청이 인증 오류로 끝나면 app-server를 새로 띄워 한 번만 다시 보낸다.
+    /// 다른 Codex 프로세스가 토큰을 갱신해 이 프로세스의 토큰만 낡은 경우가 이렇게 회복된다.
+    /// 새 프로세스에서도 인증 오류면 로그인이 실제로 만료된 것이므로 그대로 알린다.
     public func translate(
         text: String,
         source: String,
@@ -844,6 +901,35 @@ public actor CodexTranslationClient {
         inlineMarkup: Bool = false,
         imageRegionMarkup: Bool = false,
         onPartialText: (@Sendable (String) -> Void)? = nil
+    ) async throws -> String {
+        let hadVerifiedAccount = account != nil
+        do {
+            return try await translateOnce(
+                text: text, source: source, target: target, model: requestedModel, fastServiceTier: fastServiceTier,
+                inlineMarkup: inlineMarkup, imageRegionMarkup: imageRegionMarkup, onPartialText: onPartialText
+            )
+        } catch {
+            // 계정 종류가 바뀐 것(API 키 등)은 낡은 토큰이 아니다. 새 프로세스로 덮어 번역하지 않는다.
+            if case ClientError.unsupportedAccountType = error { throw error }
+            guard hadVerifiedAccount, needsFreshTransport, isAuthenticationError(error), !Task.isCancelled else {
+                throw error
+            }
+            return try await translateOnce(
+                text: text, source: source, target: target, model: requestedModel, fastServiceTier: fastServiceTier,
+                inlineMarkup: inlineMarkup, imageRegionMarkup: imageRegionMarkup, onPartialText: onPartialText
+            )
+        }
+    }
+
+    private func translateOnce(
+        text: String,
+        source: String,
+        target: String,
+        model requestedModel: String?,
+        fastServiceTier: Bool,
+        inlineMarkup: Bool,
+        imageRegionMarkup: Bool,
+        onPartialText: (@Sendable (String) -> Void)?
     ) async throws -> String {
         guard !text.isEmpty else {
             throw ClientError.invalidInput("Translation text must not be empty.")
@@ -985,7 +1071,7 @@ public actor CodexTranslationClient {
             translation = try literalPlan.restore(Self.restoringSkillMentions(finalTranslation(from: completedTurn, turnID: turnID)))
         } catch {
             if isAuthenticationError(error) {
-                invalidateDiscoveryCache()
+                noteAuthenticationFailure()
             }
             throw error
         }
@@ -1012,6 +1098,7 @@ public actor CodexTranslationClient {
         startTaskID = nil
         let process = self.process
         self.process = nil
+        launchedAuthFile = nil
         didInitialize = false
         invalidateDiscoveryCache()
         configuredMCPServerNames.removeAll()
@@ -1034,6 +1121,7 @@ public actor CodexTranslationClient {
         for continuation in turnContinuations {
             continuation.resume(throwing: ClientError.notConnected)
         }
+        failLoginWaiters()
 
         readerTask?.cancel()
         readerTask = nil
@@ -1081,6 +1169,28 @@ public actor CodexTranslationClient {
         account = nil
         cachedModels = nil
         modelsCachedAt = nil
+    }
+
+    private func noteAuthenticationFailure() {
+        invalidateDiscoveryCache()
+        needsFreshTransport = true
+    }
+
+    /// 인증 오류 뒤, 또는 로그인 파일이 바뀐 뒤 첫 연결에서 app-server를 새로 띄운다. 진행 중인 turn이 있으면 그 turn이 끝난 뒤로 미룬다.
+    /// 사용자가 끊은 것이 아니므로 대기 스레드 목표는 남겨 새 프로세스에서 다시 준비한다.
+    private func restartTransportIfStale() {
+        if !needsFreshTransport, process != nil, let launchedAuthFile,
+           Self.authFileStamp(at: launchedAuthFile.url) != launchedAuthFile.stamp {
+            needsFreshTransport = true
+        }
+        guard needsFreshTransport, turnWaiters.isEmpty else { return }
+        needsFreshTransport = false
+        guard didInitialize || process != nil || startTask != nil else { return }
+        let model = prewarmModel, tier = prewarmFastServiceTier, activity = lastPrewarmActivity
+        disconnect()
+        prewarmModel = model
+        prewarmFastServiceTier = tier
+        lastPrewarmActivity = activity
     }
 
     /// 계층은 생략하지 않고 항상 명시한다. 생략하면 스레드는 사용자 설정을, turn은 스레드 계층을 물려받는다.
@@ -1246,10 +1356,14 @@ public actor CodexTranslationClient {
             child.standardOutput = stdoutPipe
             child.standardError = stderrPipe
 
+            // 실행 전에 기록한다. 시작 중에 파일이 바뀌어도 다음 확인에서 한 번 더 띄울 뿐 놓치지는 않는다.
+            let authFile = Self.authFileURL(environment: launch.environment)
+            let authStamp = authFile.map { Self.authFileStamp(at: $0) }
             try child.run()
 
             launched = true
             process = child
+            if let authFile, let authStamp { launchedAuthFile = (authFile, authStamp) }
             inputHandle = stdinPipe.fileHandleForWriting
             isolatedWorkingDirectory = workingDirectory
             stderrTask = PipeDrainer(handle: stderrPipe.fileHandleForReading).start()
@@ -1311,6 +1425,39 @@ public actor CodexTranslationClient {
         "ASDF_DIR", "ASDF_DATA_DIR", "ASDF_CONFIG_FILE", "MISE_DATA_DIR", "MISE_CONFIG_DIR", "VOLTA_HOME", "NODENV_ROOT",
         "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"
     ]
+
+    /// 파일이 지워지거나(로그아웃) 새로 쓰이면(재로그인·토큰 갱신) 달라지는 값이다. 내용은 읽지 않는다.
+    struct AuthFileStamp: Equatable, Sendable {
+        var exists: Bool
+        var modified: Date?
+        var size: UInt64?
+        var fileNumber: UInt64?
+    }
+
+    /// app-server와 같은 규칙으로 로그인 파일 위치를 정한다: `CODEX_HOME`, 없으면 `~/.codex`.
+    /// 키체인에 저장하도록 설정했다면 이 파일이 없으므로 변경을 알아보지 못하고, 인증 오류 뒤 재시작에 맡긴다.
+    static func authFileURL(environment: [String: String]) -> URL? {
+        if let codexHome = environment["CODEX_HOME"], !codexHome.isEmpty {
+            return URL(fileURLWithPath: (codexHome as NSString).expandingTildeInPath, isDirectory: true)
+                .appendingPathComponent("auth.json")
+        }
+        guard let home = environment["HOME"], !home.isEmpty else { return nil }
+        return URL(fileURLWithPath: home, isDirectory: true)
+            .appendingPathComponent(".codex", isDirectory: true)
+            .appendingPathComponent("auth.json")
+    }
+
+    static func authFileStamp(at url: URL) -> AuthFileStamp {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else {
+            return AuthFileStamp(exists: false)
+        }
+        return AuthFileStamp(
+            exists: true,
+            modified: attributes[.modificationDate] as? Date,
+            size: (attributes[.size] as? NSNumber)?.uint64Value,
+            fileNumber: (attributes[.systemFileNumber] as? NSNumber)?.uint64Value
+        )
+    }
 
     static func inheritedEnvironment(_ environment: [String: String]) -> [String: String] {
         environment.filter { inheritedEnvironmentKeys.contains($0.key) || $0.key.hasPrefix("LC_") }
@@ -1946,7 +2093,11 @@ public actor CodexTranslationClient {
             }
             account = refreshedAccount
         } catch {
-            if !(error is CancellationError) { invalidateDiscoveryCache() }
+            if isAuthenticationError(error) {
+                noteAuthenticationFailure()
+            } else if !(error is CancellationError) {
+                invalidateDiscoveryCache()
+            }
             throw error
         }
     }
@@ -2274,13 +2425,18 @@ public actor CodexTranslationClient {
         } catch {
             if threadID != nil, responseCleanup[id] != nil { cancelResponse(id: id) }
             if isAuthenticationError(error) {
-                invalidateDiscoveryCache()
+                noteAuthenticationFailure()
             }
             throw error
         }
     }
 
     private func isAuthenticationError(_ error: Error) -> Bool {
+        Self.isAuthenticationFailure(error)
+    }
+
+    /// 로그인이 없거나 만료돼 다시 로그인해야 하는 오류인지 본다. 설정 화면이 '로그인 필요'로 안내할 때 쓴다.
+    public nonisolated static func isAuthenticationFailure(_ error: Error) -> Bool {
         guard let error = error as? ClientError else { return false }
 
         switch error {
@@ -2298,14 +2454,23 @@ public actor CodexTranslationClient {
         }
     }
 
-    private func isAuthenticationMessage(_ message: String) -> Bool {
+    private nonisolated static func isAuthenticationMessage(_ message: String) -> Bool {
         let normalized = message.lowercased()
         return [
             "auth",
             "credential",
             "login",
             "signed in",
-            "token",
+            // 'token'만으로는 컨텍스트 길이(토큰 수) 오류까지 로그인 문제로 읽는다. 인증 토큰 표현만 본다.
+            "access token",
+            "refresh token",
+            "refresh_token",
+            "token expired",
+            "token has expired",
+            "token is expired",
+            "invalid token",
+            "token_expired",
+            "token_invalidated",
             "unauthorized",
             "unauthenticated"
         ].contains(where: normalized.contains)
@@ -2596,6 +2761,9 @@ public actor CodexTranslationClient {
                 completedTurns[turnID] = turn
             }
 
+        case "account/login/completed":
+            finishLogin(loginID: params["loginId"]?.stringValue, success: params["success"]?.boolValue == true)
+
         case "error":
             guard let turnID = params["turnId"]?.stringValue else { return }
             guard !retiredTurnIDs.contains(turnID) else { return }
@@ -2632,6 +2800,7 @@ public actor CodexTranslationClient {
         for continuation in turnContinuations {
             continuation.resume(throwing: error)
         }
+        failLoginWaiters()
     }
 
     private func readerDidFail(_ error: Error, generation: UInt64) {

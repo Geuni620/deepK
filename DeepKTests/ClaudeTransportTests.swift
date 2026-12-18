@@ -13,10 +13,14 @@ private enum ClaudeTransportTests {
         await legacyCLIIsRejectedBeforeTranslation()
         await nonSubscriptionIsRejectedBeforeInference()
         await emptyInputAndUnsupportedLogoutAreRejected()
+        loginExpiryIsParsed()
+        await expiredLoginIsRejectedBeforeInference()
+        await loginCommandUsesTheTranslationCLI()
         // 기존 경계 테스트는 stream 기본 경로와 one-shot 비상 경로를 모두 지난다.
         for transport in [Transport.automatic, .oneShotJSON] {
             await normalTranslationUsesSubscriptionSafeFlags(transport: transport)
             await authenticationFailureDoesNotFallback(transport: transport)
+            await connectedAuthenticationFailureIsRetriedOnce(transport: transport)
             await processFailureAndMalformedOutputAreReported(transport: transport)
             await timeoutTerminatesTheCLI(transport: transport)
             await cancellationTerminatesTheCLI(transport: transport)
@@ -362,6 +366,61 @@ private enum ClaudeTransportTests {
 
         await client.disconnect()
         remove(startMarker)
+    }
+
+    /// 연결돼 있던 상태의 인증 오류는 `auth status`를 새로 확인한 뒤 한 번만 다시 보낸다.
+    /// 미리 띄운 프로세스가 갱신 전 토큰을 쥔 경우를 회복하고, 실제 만료면 두 번째 오류를 그대로 알린다.
+    private static func connectedAuthenticationFailureIsRetriedOnce(transport: Transport) async {
+        let startMarker = temporaryMarker(named: "auth-retry-start")
+        let client = makeClient(mode: "auth-error", startMarker: startMarker, transport: transport)
+        do {
+            try await client.connect()
+            _ = try await client.translate(text: "Hello", source: "en", target: "ko")
+            fail("the fixture authentication error should fail")
+        } catch let error as ClaudeTranslationClient.ClientError {
+            guard case .authenticationRequired = error else { fail("unexpected authentication error: \(error)") }
+        } catch {
+            fail("unexpected authentication failure type: \(error)")
+        }
+        require(count(startMarker, "translation") == 2, "a connected auth error is resent exactly once: \(count(startMarker, "translation"))")
+        await client.disconnect()
+        remove(startMarker)
+    }
+
+    static func loginExpiryIsParsed() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        require(ClaudeTranslationClient.loginHasExpired("2030-01-14T08:06:47.828Z", now: now) == false, "a future login is valid")
+        require(ClaudeTranslationClient.loginHasExpired("2020-01-14T08:06:47.828Z", now: now), "a past login has expired")
+        require(ClaudeTranslationClient.loginHasExpired("2020-01-14T08:06:47Z", now: now), "whole seconds are parsed")
+        require(ClaudeTranslationClient.loginHasExpired(nil, now: now) == false, "a missing value is not expiry")
+        require(ClaudeTranslationClient.loginHasExpired("soon", now: now) == false, "an unreadable value is not expiry")
+    }
+
+    private static func expiredLoginIsRejectedBeforeInference() async {
+        let startMarker = temporaryMarker(named: "expired-login-start")
+        let client = makeClient(mode: "normal", startMarker: startMarker,
+                                environment: ["DEEPK_CLAUDE_LOGIN_EXPIRES_AT": "2020-01-14T08:06:47.828Z"])
+        do {
+            try await client.connect()
+            fail("an expired login must not connect")
+        } catch let error as ClaudeTranslationClient.ClientError {
+            guard case let .authenticationRequired(message) = error else { fail("unexpected expired-login error: \(error)") }
+            require(message == ClaudeTranslationClient.loginExpiredMessage, "an expired login should say so: \(message)")
+        } catch {
+            fail("unexpected expired-login failure type: \(error)")
+        }
+        require(count(startMarker, "translation") == 0, "an expired login must not reach inference")
+        await client.disconnect()
+        remove(startMarker)
+    }
+
+    /// 터미널 로그인은 번역에 쓰는 것과 같은 CLI로 구독 로그인을 연다.
+    private static func loginCommandUsesTheTranslationCLI() async {
+        let client = makeClient(mode: "normal", environment: ["CLAUDE_CONFIG_DIR": "/tmp/fixture-claude-config"])
+        let command = await client.loginCommand()
+        require(command.arguments == ["/usr/bin/env", "python3", fixturePath, "auth", "login", "--claudeai"],
+                "login must use the translation CLI: \(command.arguments)")
+        require(command.configDirectory == "/tmp/fixture-claude-config", "login must target the same config directory")
     }
 
     private static func processFailureAndMalformedOutputAreReported(transport: Transport) async {

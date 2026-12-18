@@ -412,6 +412,9 @@ public actor GeminiTranslationClient {
     private var requestCounter = 0
     private var didInitialize = false
     private var accountLabel: String?
+    /// 인증 오류가 난 ACP 프로세스는 메모리에 낡은 토큰을 쥐고 있을 수 있다. 사용자가 `agy login`으로 다시
+    /// 로그인해도 그 프로세스는 새 로그인을 읽지 않으므로, 다음 연결에서 새로 띄운다.
+    private var needsFreshTransport = false
     private var cachedModels: [Model]?
     private var modelsCachedAt: UInt64?
     private var completedTiming: TranslationTiming?
@@ -452,6 +455,13 @@ public actor GeminiTranslationClient {
 
     public var currentAccount: String? {
         accountLabel
+    }
+
+    /// 사용자가 터미널에서 실행할 Google 계정 로그인 명령이다. 번역에 쓰는 것과 같은 `agy`를 가리킨다.
+    /// 실행 파일을 찾지 못하면 PATH의 `agy`에 맡긴다.
+    public func loginCommand() async -> [String] {
+        guard let target = try? await resolveLaunchTarget() else { return ["agy", "login"] }
+        return [target.executableURL.path] + target.prefixArguments + ["login"]
     }
 
     public var lastCompletedTiming: TranslationTiming? {
@@ -498,6 +508,7 @@ public actor GeminiTranslationClient {
 
     /// Antigravity ACP 서버를 유지하며 Google 계정 구독 상태와 Gemini 모델 목록을 확인한다.
     public func connect(forceRefresh: Bool = false) async throws {
+        restartTransportIfStale()
         if !forceRefresh, didInitialize, accountLabel != nil, cachedModels != nil {
             return
         }
@@ -562,6 +573,8 @@ public actor GeminiTranslationClient {
         return cachedModels
     }
 
+    /// 이미 확인한 계정으로 보낸 요청이 인증 오류로 끝나면 ACP 프로세스를 새로 띄워 한 번만 다시 보낸다.
+    /// 새 프로세스에서도 인증 오류면 로그인이 실제로 만료된 것이므로 그대로 알린다.
     public func translate(
         text: String,
         source: String,
@@ -571,6 +584,34 @@ public actor GeminiTranslationClient {
         imageRegionMarkup: Bool = false,
         onStreamingReset: (@Sendable () -> Void)? = nil,
         onPartialText: (@Sendable (String) -> Void)? = nil
+    ) async throws -> String {
+        let hadVerifiedAccount = accountLabel != nil
+        do {
+            return try await translateOnce(
+                text: text, source: source, target: target, model: model, inlineMarkup: inlineMarkup,
+                imageRegionMarkup: imageRegionMarkup, onStreamingReset: onStreamingReset, onPartialText: onPartialText
+            )
+        } catch {
+            guard hadVerifiedAccount, needsFreshTransport, isAuthenticationError(error), !Task.isCancelled else {
+                throw error
+            }
+            onStreamingReset?()
+            return try await translateOnce(
+                text: text, source: source, target: target, model: model, inlineMarkup: inlineMarkup,
+                imageRegionMarkup: imageRegionMarkup, onStreamingReset: onStreamingReset, onPartialText: onPartialText
+            )
+        }
+    }
+
+    private func translateOnce(
+        text: String,
+        source: String,
+        target: String,
+        model: String,
+        inlineMarkup: Bool,
+        imageRegionMarkup: Bool,
+        onStreamingReset: (@Sendable () -> Void)?,
+        onPartialText: (@Sendable (String) -> Void)?
     ) async throws -> String {
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedText.isEmpty else {
@@ -708,7 +749,7 @@ public actor GeminiTranslationClient {
                 cancelSession(sessionID: sessionID, generation: generation)
             }
             if isAuthenticationError(error) {
-                invalidateDiscoveryCache()
+                noteAuthenticationFailure()
                 throw ClientError.authenticationRequired(Self.loginRequiredMessage)
             }
             throw error
@@ -717,7 +758,7 @@ public actor GeminiTranslationClient {
                 throw ClientError.toolsEnabled(violation)
             }
             if isAuthenticationError(error) {
-                invalidateDiscoveryCache()
+                noteAuthenticationFailure()
                 throw ClientError.authenticationRequired(Self.loginRequiredMessage)
             }
             throw error
@@ -950,6 +991,20 @@ public actor GeminiTranslationClient {
         accountLabel = nil
         cachedModels = nil
         modelsCachedAt = nil
+    }
+
+    private func noteAuthenticationFailure() {
+        invalidateDiscoveryCache()
+        needsFreshTransport = true
+    }
+
+    /// 인증 오류 뒤 첫 연결에서 ACP 프로세스를 새로 띄운다. 다른 세션이 진행 중이면 그 세션이 끝난 뒤로 미룬다.
+    /// 사용자가 끊은 것이 아니므로 대기 세션 목표는 남긴다.
+    private func restartTransportIfStale() {
+        guard needsFreshTransport, activeSessionIDs.isEmpty else { return }
+        needsFreshTransport = false
+        guard didInitialize || process != nil || startTask != nil else { return }
+        resetTransport(clearPrewarmTarget: false)
     }
 
     private func startIfNeeded() async throws {
