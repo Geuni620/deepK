@@ -833,7 +833,7 @@ struct GeminiTransportTests {
         precondition(neverStartups == 1, "an account that was never verified must not be retried, got \(neverStartups)")
     }
 
-    /// '다시 로그인'은 번역에 쓰는 것과 같은 agy로 `login`을 실행해야 한다. PATH의 다른 agy를 쓰면 다른 설치에 로그인한다.
+    /// '다시 로그인'은 번역에 쓰는 것과 같은 agy로 `login`을 실행해야 한다. 지정 경로가 잘못되면 PATH로 우회하지 않고 실패한다.
     private static func testLoginCommandUsesTheTranslationCLI(server: URL, tempDir: URL) async throws {
         let client = GeminiTranslationClient(configuration: .init(
             executableURL: URL(fileURLWithPath: "/usr/bin/python3"),
@@ -841,10 +841,21 @@ struct GeminiTransportTests {
             environment: ["FAKE_AGY_MODE": "normal", "FAKE_AGY_LOG": tempDir.appendingPathComponent("login-command.jsonl").path],
             prewarmEnabled: false
         ))
-        let command = await client.loginCommand()
+        let command = try await client.loginCommand()
         precondition(command.first == "/usr/bin/python3" && command.last == "login" && command.contains(server.path),
                      "the login command must use the translation executable: \(command)")
         await client.disconnect()
+
+        let invalid = GeminiTranslationClient(configuration: .init(
+            prewarmEnabled: false,
+            userExecutablePathProvider: { "/nonexistent/custom/agy" }
+        ))
+        do {
+            let fallback = try await invalid.loginCommand()
+            preconditionFailure("invalid configured agy must throw instead of returning \(fallback)")
+        } catch GeminiTranslationClient.ClientError.configuredExecutableInvalid {
+        }
+        await invalid.disconnect()
     }
 
     /// 모델 전환(`session/set_model`)에서 낡은 토큰 인증 오류가 나도 새 ACP 프로세스로 한 번 회복해야 한다.

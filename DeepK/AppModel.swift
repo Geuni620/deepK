@@ -134,8 +134,30 @@ final class AppModel: NSObject, NSWindowDelegate {
     @ObservationIgnored private var invocationGeneration: UInt64 = 0
     @ObservationIgnored private var providerConnectionGenerations: [TranslationProvider: UInt64] = [:]
     @ObservationIgnored private var disconnectedByUser = Set<TranslationProvider>()
+    enum SettingsTab: String, CaseIterable, Identifiable {
+        case general
+        case translation
+        case display
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .general: DKLocalized("일반")
+            case .translation: DKLocalized("번역")
+            case .display: DKLocalized("표시")
+            }
+        }
+    }
+
+    var selectedSettingsTab: SettingsTab = .general
+
     /// 이번 실행에서 연결된 적이 있는 제공자다. 그 뒤 로그인이 필요해지면 만료로 안내한다.
     @ObservationIgnored private var everConnected = Set<TranslationProvider>()
+    /// CLI가 만료 시각으로 직접 보고한 제공자다. 이번 실행에서 연결된 적이 없어도 '다시 로그인…'으로 안내한다.
+    @ObservationIgnored private var reportedExpiredLogin = Set<TranslationProvider>()
+    /// 번역 창 '다시 로그인…'으로 곧 로그인을 시작할 제공자다. 설정 창 열기·활성화의 자동 확인이 선점하지 못하게 한다.
+    @ObservationIgnored private var pendingLoginProviders = Set<TranslationProvider>()
     /// 로그인 창(브라우저·터미널)이 끝나기를 기다렸다가 연결을 다시 확인하는 작업이다.
     @ObservationIgnored private var loginWatchTasks: [TranslationProvider: Task<Void, Never>] = [:]
     @ObservationIgnored private var refreshingAccounts = false
@@ -598,6 +620,7 @@ final class AppModel: NSObject, NSWindowDelegate {
     private func setProviderState(_ state: ProviderState, for provider: TranslationProvider) {
         if state.isConnected {
             everConnected.insert(provider)
+            reportedExpiredLogin.remove(provider)
             providerAwaitingConfirmation.remove(provider)
             stopLoginWatch(provider)
         }
@@ -687,6 +710,11 @@ final class AppModel: NSObject, NSWindowDelegate {
 
     private func markProviderFailure(_ provider: TranslationProvider, error: Error, disconnectEngine: Bool = true) {
         var state = providerState(for: provider, error: error)
+        if Self.isReportedLoginExpiry(error) {
+            reportedExpiredLogin.insert(provider)
+        } else {
+            reportedExpiredLogin.remove(provider)
+        }
         // 연결돼 있던 계정이 인증 오류를 내면 로그인이 만료된 것이다. 다른 계정 종류(API 키 등)는 그대로 안내한다.
         // Claude가 만료 시각으로 알려 준 만료는 이번 실행에서 연결된 적이 없어도 지역화된 같은 문구로 보인다.
         if case .authenticationRequired = state,
@@ -708,8 +736,7 @@ final class AppModel: NSObject, NSWindowDelegate {
             return true
         case let ClaudeTranslationClient.ClientError.authenticationRequired(message):
             // 구독이 아닌 계정·인증 출처는 만료가 아니다. 원래의 구독 로그인 안내를 그대로 보인다.
-            return ClaudeTranslationClient.isSubscriptionGateMessage(message)
-                && message != ClaudeTranslationClient.loginExpiredMessage
+            return ClaudeTranslationClient.isNonSubscriptionAccountMessage(message)
         default:
             return false
         }
@@ -847,7 +874,9 @@ final class AppModel: NSObject, NSWindowDelegate {
         // 로그인 창을 기다리는 제공자는 건너뛴다. 브라우저에서 돌아오는 순간의 자동 확인이
         // 아직 끝나지 않은 로그인을 실패로 처리하거나 Codex의 로그인 콜백을 끊지 않게 한다.
         for provider in TranslationProvider.allCases
-        where !disconnectedByUser.contains(provider) && !providerAwaitingConfirmation.contains(provider) {
+        where !disconnectedByUser.contains(provider)
+            && !providerAwaitingConfirmation.contains(provider)
+            && !pendingLoginProviders.contains(provider) {
             await checkProviderConnection(provider)
         }
     }
@@ -859,7 +888,12 @@ final class AppModel: NSObject, NSWindowDelegate {
     /// 설정의 "연결 확인"처럼 사용자가 명시적으로 누른 확인이다. 앱 활성화·설정 열기 같은
     /// 자동 확인과 달리 Claude의 stream 비활성화와 대기 프로세스 backoff도 초기화한다.
     func connectProvider(_ provider: TranslationProvider) async {
+        pendingLoginProviders.remove(provider)
         providerAwaitingConfirmation.remove(provider)
+        stopLoginWatch(provider)
+        if provider == .codex {
+            await client.cancelLoginWaits()
+        }
         if provider == .claude, !providerState(for: provider).isConnecting {
             await claudeClient.resetStreamingRecovery()
         }
@@ -982,7 +1016,7 @@ final class AppModel: NSObject, NSWindowDelegate {
         connecting = providerState(for: provider).isConnecting
         if providerState(for: provider).isConnected {
             store.setEngineReady(isSelectedModelAvailable)
-        } else if !providerState(for: provider).isConnecting {
+        } else if !providerState(for: provider).isConnecting, !providerAwaitingConfirmation.contains(provider) {
             Task { await checkProviderConnection(provider) }
         }
         updateCodexPrewarm()
@@ -994,15 +1028,16 @@ final class AppModel: NSObject, NSWindowDelegate {
         await loginProvider(selectedProvider)
     }
 
-    /// 이번 실행에서 연결된 적이 있어, 지금 필요한 로그인이 '다시 로그인'인지 본다.
-    func hasConnectedBefore(_ provider: TranslationProvider) -> Bool {
-        everConnected.contains(provider)
+    /// 이번 실행에서 연결된 적이 있거나 CLI가 만료를 직접 보고해, 지금 필요한 로그인이 '다시 로그인'인지 본다.
+    func shouldOfferReconnect(_ provider: TranslationProvider) -> Bool {
+        everConnected.contains(provider) || reportedExpiredLogin.contains(provider)
     }
 
     /// 설정의 '다시 로그인' 또는 번역 창의 '다시 로그인…'이다. 선택한 제공자의 로그인을 시작하고 설정 창에서 진행을 보여 준다.
     func reconnectSelectedProvider() {
         let provider = selectedProvider
-        presentSettingsWindow()
+        pendingLoginProviders.insert(provider)
+        presentSettingsWindow(tab: .translation)
         Task { await loginProvider(provider) }
     }
 
@@ -1010,6 +1045,7 @@ final class AppModel: NSObject, NSWindowDelegate {
     /// 터미널에서 실행한다. 로그인이 끝나면 자동으로 연결을 다시 확인하며, 기다리는 동안에는
     /// '연결 확인'으로 직접 확인할 수도 있다.
     func loginProvider(_ provider: TranslationProvider) async {
+        pendingLoginProviders.remove(provider)
         providerAwaitingConfirmation.remove(provider)
         stopLoginWatch(provider)
         guard !providerState(for: provider).isConnecting else { return }
@@ -1019,6 +1055,7 @@ final class AppModel: NSObject, NSWindowDelegate {
         switch provider {
         case .codex:
             do {
+                await client.cancelLoginWaits()
                 let login = try await client.startChatGPTLogin()
                 guard isCurrentProviderOperation(provider, generation: generation) else { return }
                 NSWorkspace.shared.open(login.authURL)
@@ -1032,24 +1069,29 @@ final class AppModel: NSObject, NSWindowDelegate {
                     _ = await codex.waitForLoginCompletion(loginID: login.loginID, timeout: Self.loginWaitTimeout)
                 }
             } catch {
+                codexExecutableInfo = await client.executableInfo
                 guard isCurrentProviderOperation(provider, generation: generation) else { return }
                 markProviderFailure(provider, error: error)
             }
         case .claude, .gemini:
-            let arguments: [String]
-            var environment: [String: String?] = [:]
-            if provider == .claude {
-                let command = await claudeClient.loginCommand()
-                arguments = command.arguments
-                environment["CLAUDE_CONFIG_DIR"] = command.configDirectory
-            } else {
-                arguments = await geminiClient.loginCommand()
-            }
-            guard isCurrentProviderOperation(provider, generation: generation) else { return }
             do {
-                let launch = try TerminalLogin.open(
+                let arguments: [String]
+                var environment: [String: String?] = [:]
+                if provider == .claude {
+                    let command = await claudeClient.loginCommand()
+                    arguments = command.arguments
+                    environment["CLAUDE_CONFIG_DIR"] = command.configDirectory
+                } else {
+                    arguments = try await geminiClient.loginCommand()
+                }
+                guard isCurrentProviderOperation(provider, generation: generation) else { return }
+                let launch = try await TerminalLogin.open(
                     arguments: arguments, environment: environment, providerTitle: provider.title
                 )
+                guard isCurrentProviderOperation(provider, generation: generation) else {
+                    try? FileManager.default.removeItem(at: launch.directoryURL)
+                    return
+                }
                 providerAwaitingConfirmation.insert(provider)
                 setProviderState(
                     .authenticationRequired(message: DKLocalized("터미널에서 로그인을 마치면 자동으로 연결을 확인합니다")),
@@ -1059,7 +1101,9 @@ final class AppModel: NSObject, NSWindowDelegate {
                     _ = await TerminalLogin.waitForCompletion(launch, timeout: Self.loginWaitTimeout)
                 }
             } catch {
-                setProviderState(.failure(message: error.localizedDescription), for: provider)
+                if provider == .gemini { geminiExecutableInfo = await geminiClient.executableInfo }
+                guard isCurrentProviderOperation(provider, generation: generation) else { return }
+                markProviderFailure(provider, error: error)
             }
         }
     }
@@ -1087,9 +1131,11 @@ final class AppModel: NSObject, NSWindowDelegate {
     }
 
     func disconnectProvider(_ provider: TranslationProvider) async {
+        pendingLoginProviders.remove(provider)
         providerAwaitingConfirmation.remove(provider)
         stopLoginWatch(provider)
         everConnected.remove(provider)
+        reportedExpiredLogin.remove(provider)
         guard !providerState(for: provider).isConnecting else { return }
         disconnectedByUser.insert(provider)
         #if DEEPK_IMAGE_TRANSLATION || DEEPK_IMAGE_TRANSLATION_POC
@@ -1122,6 +1168,7 @@ final class AppModel: NSObject, NSWindowDelegate {
     /// 로그아웃은 호출부의 확인창을 통과한 명시적 동작에서만 사용한다.
     /// Claude는 어댑터가 실제 로그아웃을 지원하지 않으므로 사용자 설정을 바꾸지 않는다.
     func logoutProvider(_ provider: TranslationProvider) async {
+        pendingLoginProviders.remove(provider)
         providerAwaitingConfirmation.remove(provider)
         guard !providerState(for: provider).isConnecting else { return }
         let generation = beginProviderOperation(provider)
@@ -1138,6 +1185,7 @@ final class AppModel: NSObject, NSWindowDelegate {
         disconnectedByUser.insert(provider)
         stopLoginWatch(provider)
         everConnected.remove(provider)
+        reportedExpiredLogin.remove(provider)
         setProviderState(.connecting(message: DKLocalized("로그아웃 중…")), for: provider)
         #if DEEPK_IMAGE_TRANSLATION || DEEPK_IMAGE_TRANSLATION_POC
         imageInput.providerDisconnected(provider)
@@ -1182,7 +1230,8 @@ final class AppModel: NSObject, NSWindowDelegate {
             store.setEngineReady(isSelectedModelAvailable)
         } else {
             store.setEngineReady(false)
-            if !providerState(for: selectedProvider).isConnecting {
+            if !providerState(for: selectedProvider).isConnecting,
+               !providerAwaitingConfirmation.contains(selectedProvider) {
                 Task { await checkProviderConnection(selectedProvider) }
             }
         }
@@ -1934,7 +1983,10 @@ final class AppModel: NSObject, NSWindowDelegate {
         presentSettingsWindow()
     }
 
-    func presentSettingsWindow() {
+    func presentSettingsWindow(tab: SettingsTab? = nil) {
+        if let tab {
+            selectedSettingsTab = tab
+        }
         if settingsWindow == nil {
             // 번역 탭은 Codex에서 다섯 행(제공자 둘·모델·Fast·복사 형식)이라 그 높이에 맞춘다.
             let settings = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 376),
@@ -1991,7 +2043,12 @@ final class AppModel: NSObject, NSWindowDelegate {
         #if DEEPK_IMAGE_TRANSLATION || DEEPK_IMAGE_TRANSLATION_POC
         imageInput.clear()
         #endif
-        for provider in TranslationProvider.allCases { _ = beginProviderOperation(provider) }
+        pendingLoginProviders.removeAll()
+        providerAwaitingConfirmation.removeAll()
+        for provider in TranslationProvider.allCases {
+            stopLoginWatch(provider)
+            _ = beginProviderOperation(provider)
+        }
         connecting = false
         pendingCopy = nil
         closeSettingsWindow()

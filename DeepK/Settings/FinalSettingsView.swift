@@ -3,24 +3,7 @@ import SwiftUI
 
 @MainActor
 struct FinalSettingsView: View {
-    private enum Tab: String, CaseIterable, Identifiable {
-        case general
-        case translation
-        case display
-
-        var id: String { rawValue }
-
-        var title: String {
-            switch self {
-            case .general: DKLocalized("일반")
-            case .translation: DKLocalized("번역")
-            case .display: DKLocalized("표시")
-            }
-        }
-    }
-
     @State private var app: AppModel
-    @State private var tab: Tab = .general
     @State private var showPermissions = false
     @State private var confirmCodexLogout = false
     @State private var installInstructionsProvider: TranslationProvider?
@@ -107,7 +90,7 @@ struct FinalSettingsView: View {
 
             ScrollView(.vertical, showsIndicators: true) {
                 Group {
-                    switch tab {
+                    switch app.selectedSettingsTab {
                     case .general:
                         generalSettings
                     case .translation:
@@ -125,8 +108,14 @@ struct FinalSettingsView: View {
     private var tabBar: some View {
         HStack {
             Spacer(minLength: 0)
-            Picker(DKLocalized("설정 영역"), selection: $tab) {
-                ForEach(Tab.allCases) { tab in
+            Picker(
+                DKLocalized("설정 영역"),
+                selection: Binding(
+                    get: { app.selectedSettingsTab },
+                    set: { app.selectedSettingsTab = $0 }
+                )
+            ) {
+                ForEach(AppModel.SettingsTab.allCases) { tab in
                     Text(tab.title).tag(tab)
                 }
             }
@@ -802,7 +791,7 @@ struct FinalSettingsView: View {
         switch state {
         case .authenticationRequired:
             app.providerAwaitingConfirmation.contains(provider) ? DKLocalized("연결 확인")
-                : app.hasConnectedBefore(provider) ? DKLocalized("다시 로그인…") : DKLocalized("로그인…")
+                : app.shouldOfferReconnect(provider) ? DKLocalized("다시 로그인…") : DKLocalized("로그인…")
         case .cliMissing: DKLocalized("설치 방법")
         case .notChecked, .failure: DKLocalized("연결 확인")
         case .connecting: DKLocalized("연결 중…")

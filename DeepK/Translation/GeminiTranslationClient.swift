@@ -461,9 +461,9 @@ public actor GeminiTranslationClient {
     }
 
     /// 사용자가 터미널에서 실행할 Google 계정 로그인 명령이다. 번역에 쓰는 것과 같은 `agy`를 가리킨다.
-    /// 실행 파일을 찾지 못하면 PATH의 `agy`에 맡긴다.
-    public func loginCommand() async -> [String] {
-        guard let target = try? await resolveLaunchTarget() else { return ["agy", "login"] }
+    /// 지정 경로 오류·버전 미달·미설치 오류는 삼키지 않고 그대로 전달한다.
+    public func loginCommand() async throws -> [String] {
+        let target = try await resolveLaunchTarget()
         return [target.executableURL.path] + target.prefixArguments + ["login"]
     }
 
