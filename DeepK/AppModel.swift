@@ -598,6 +598,7 @@ final class AppModel: NSObject, NSWindowDelegate {
     private func setProviderState(_ state: ProviderState, for provider: TranslationProvider) {
         if state.isConnected {
             everConnected.insert(provider)
+            providerAwaitingConfirmation.remove(provider)
             stopLoginWatch(provider)
         }
         providerStates[provider] = state
@@ -687,7 +688,9 @@ final class AppModel: NSObject, NSWindowDelegate {
     private func markProviderFailure(_ provider: TranslationProvider, error: Error, disconnectEngine: Bool = true) {
         var state = providerState(for: provider, error: error)
         // 연결돼 있던 계정이 인증 오류를 내면 로그인이 만료된 것이다. 다른 계정 종류(API 키 등)는 그대로 안내한다.
-        if case .authenticationRequired = state, everConnected.contains(provider),
+        // Claude가 만료 시각으로 알려 준 만료는 이번 실행에서 연결된 적이 없어도 지역화된 같은 문구로 보인다.
+        if case .authenticationRequired = state,
+           everConnected.contains(provider) || Self.isReportedLoginExpiry(error),
            !Self.isAccountTypeMismatch(error) {
             state = .authenticationRequired(
                 message: DKFormat("%1$@ 로그인이 만료되었습니다. 다시 로그인해 주세요", provider.title)
@@ -700,8 +703,21 @@ final class AppModel: NSObject, NSWindowDelegate {
     }
 
     private static func isAccountTypeMismatch(_ error: Error) -> Bool {
-        if case CodexTranslationClient.ClientError.unsupportedAccountType = error { return true }
-        return false
+        switch error {
+        case CodexTranslationClient.ClientError.unsupportedAccountType:
+            return true
+        case let ClaudeTranslationClient.ClientError.authenticationRequired(message):
+            // 구독이 아닌 계정·인증 출처는 만료가 아니다. 원래의 구독 로그인 안내를 그대로 보인다.
+            return ClaudeTranslationClient.isSubscriptionGateMessage(message)
+                && message != ClaudeTranslationClient.loginExpiredMessage
+        default:
+            return false
+        }
+    }
+
+    private static func isReportedLoginExpiry(_ error: Error) -> Bool {
+        error as? ClaudeTranslationClient.ClientError
+            == .authenticationRequired(ClaudeTranslationClient.loginExpiredMessage)
     }
 
     private func providerState(for provider: TranslationProvider, error: Error) -> ProviderState {
@@ -1012,8 +1028,8 @@ final class AppModel: NSObject, NSWindowDelegate {
                     for: provider
                 )
                 let codex = client
-                watchLogin(provider, generation: generation) {
-                    await codex.waitForLoginCompletion(loginID: login.loginID, timeout: Self.loginWaitTimeout)
+                watchLogin(provider) {
+                    _ = await codex.waitForLoginCompletion(loginID: login.loginID, timeout: Self.loginWaitTimeout)
                 }
             } catch {
                 guard isCurrentProviderOperation(provider, generation: generation) else { return }
@@ -1039,8 +1055,8 @@ final class AppModel: NSObject, NSWindowDelegate {
                     .authenticationRequired(message: DKLocalized("터미널에서 로그인을 마치면 자동으로 연결을 확인합니다")),
                     for: provider
                 )
-                watchLogin(provider, generation: generation) {
-                    await TerminalLogin.waitForCompletion(launch, timeout: Self.loginWaitTimeout)
+                watchLogin(provider) {
+                    _ = await TerminalLogin.waitForCompletion(launch, timeout: Self.loginWaitTimeout)
                 }
             } catch {
                 setProviderState(.failure(message: error.localizedDescription), for: provider)
@@ -1050,18 +1066,13 @@ final class AppModel: NSObject, NSWindowDelegate {
 
     private static let loginWaitTimeout: TimeInterval = 600
 
-    /// 로그인이 끝나면 한 번 연결을 확인한다. 그 사이 사용자가 다른 동작을 했으면 아무것도 하지 않는다.
-    private func watchLogin(
-        _ provider: TranslationProvider,
-        generation: UInt64,
-        until finished: @escaping @Sendable () async -> Bool
-    ) {
+    /// 로그인이 끝나면(성공·실패·취소·시간 초과 모두) 한 번 연결을 확인한다. 확인이 기다림 표시를 풀고 실제 상태를 보인다.
+    /// 로그인 중 기본 제공자·모델을 바꿔도 감시는 이어진다. 사용자가 직접 확인·연결 해제·로그아웃했으면 아무것도 하지 않는다.
+    private func watchLogin(_ provider: TranslationProvider, until finished: @escaping @Sendable () async -> Void) {
         loginWatchTasks[provider]?.cancel()
         loginWatchTasks[provider] = Task { [weak self] in
-            let completed = await finished()
-            guard !Task.isCancelled, completed, let self,
-                  self.isCurrentProviderOperation(provider, generation: generation),
-                  self.providerAwaitingConfirmation.contains(provider) else { return }
+            await finished()
+            guard !Task.isCancelled, let self, self.providerAwaitingConfirmation.contains(provider) else { return }
             self.loginWatchTasks[provider] = nil
             await self.connectProvider(provider)
         }

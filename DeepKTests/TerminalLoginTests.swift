@@ -7,6 +7,8 @@ private struct TerminalLoginTests {
         quotingSurvivesSingleQuotes()
         try scriptRunsTheCommandAndLeavesTheMarker()
         try scriptUnsetsMissingEnvironment()
+        try interruptedLoginStillLeavesTheMarker()
+        try preparedScriptIsPrivate()
         print("TerminalLoginTests passed")
     }
 
@@ -53,6 +55,41 @@ private struct TerminalLoginTests {
         let result = try run(text, in: directory, environment: ["CLAUDE_CONFIG_DIR": "/shell/profile/value"])
         check(try String(contentsOf: output, encoding: .utf8) == "unset", "a value the app does not have is removed")
         check(result.output.contains("done"), "a finished login says so: \(result.output)")
+    }
+
+    /// Ctrl-C나 창 닫기로 끊긴 로그인도 표시 파일을 남겨 deepK가 10분을 기다리지 않게 한다.
+    private static func interruptedLoginStillLeavesTheMarker() throws {
+        for signal in ["HUP", "INT", "TERM"] {
+            let directory = try temporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let marker = directory.appendingPathComponent("finished")
+            let text = TerminalLogin.script(
+                arguments: ["/bin/sh", "-c", "kill -\(signal) $PPID; sleep 0.3"],
+                markerPath: marker.path,
+                title: "title",
+                successMessage: "done",
+                failureMessage: "failed"
+            )
+            let result = try run(text, in: directory)
+            check(try String(contentsOf: marker, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) == "130",
+                  "a \(signal) still leaves a failed marker")
+            check(!result.output.contains("done"), "an interrupted login is not reported as finished: \(result.output)")
+            check(!FileManager.default.fileExists(atPath: result.script.path), "an interrupted script still removes itself")
+        }
+    }
+
+    /// 스크립트 폴더와 파일은 사용자만 읽고 실행할 수 있어야 한다. 터미널은 열지 않는다.
+    private static func preparedScriptIsPrivate() throws {
+        let base = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let prepared = try TerminalLogin.prepare(arguments: ["/usr/bin/true"], providerTitle: "Test", in: base)
+        let directoryMode = try FileManager.default.attributesOfItem(atPath: prepared.launch.directoryURL.path)[.posixPermissions] as? Int
+        let scriptMode = try FileManager.default.attributesOfItem(atPath: prepared.scriptURL.path)[.posixPermissions] as? Int
+        check(directoryMode == 0o700, "the login folder is private: \(String(directoryMode ?? -1, radix: 8))")
+        check(scriptMode == 0o700, "the login script is private: \(String(scriptMode ?? -1, radix: 8))")
+        check(prepared.scriptURL.deletingLastPathComponent() == prepared.launch.directoryURL
+              && prepared.launch.markerURL.deletingLastPathComponent() == prepared.launch.directoryURL,
+              "the script and marker live in the private folder")
     }
 
     private static func run(

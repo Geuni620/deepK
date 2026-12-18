@@ -38,6 +38,11 @@ enum TerminalLogin {
     ) -> String {
         var lines = [
             "#!/bin/zsh",
+            // 함수 안의 $0은 함수 이름이라 스크립트 경로를 먼저 담아 둔다.
+            "deepk_script=$0",
+            // Ctrl-C나 창 닫기로 끊겨도 표시 파일을 남겨 deepK가 10분을 기다리지 않고 바로 상태를 확인하게 한다.
+            "deepk_cancelled() { print -r -- 130 > \(shellQuoted(markerPath)); rm -f -- \"$deepk_script\"; exit 130 }",
+            "trap deepk_cancelled INT HUP TERM",
             "clear",
             "print -r -- \(shellQuoted(title))",
             "print"
@@ -56,7 +61,7 @@ enum TerminalLogin {
             "print",
             "if [ $deepk_status -eq 0 ]; then print -r -- \(shellQuoted(successMessage)); "
                 + "else print -r -- \(shellQuoted(failureMessage)); fi",
-            "rm -f -- \"$0\""
+            "rm -f -- \"$deepk_script\""
         ]
         return lines.joined(separator: "\n") + "\n"
     }
@@ -64,7 +69,23 @@ enum TerminalLogin {
     /// 스크립트를 사용자만 읽을 수 있는 임시 폴더에 쓰고 터미널로 연다.
     @MainActor
     static func open(arguments: [String], environment: [String: String?] = [:], providerTitle: String) throws -> Launch {
-        let directory = FileManager.default.temporaryDirectory
+        let (launch, scriptURL) = try prepare(arguments: arguments, environment: environment, providerTitle: providerTitle)
+        guard let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else {
+            try? FileManager.default.removeItem(at: launch.directoryURL)
+            throw LaunchError.terminalUnavailable
+        }
+        NSWorkspace.shared.open([scriptURL], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())
+        return launch
+    }
+
+    /// 사용자만 읽고 실행할 수 있는(0700) 새 임시 폴더에 스크립트를 쓴다. 터미널은 열지 않는다.
+    static func prepare(
+        arguments: [String],
+        environment: [String: String?] = [:],
+        providerTitle: String,
+        in baseDirectory: URL = FileManager.default.temporaryDirectory
+    ) throws -> (launch: Launch, scriptURL: URL) {
+        let directory = baseDirectory
             .appendingPathComponent("deepK-login-\(UUID().uuidString)", isDirectory: true)
         let scriptURL = directory.appendingPathComponent("login.command")
         let markerURL = directory.appendingPathComponent("finished")
@@ -86,15 +107,11 @@ enum TerminalLogin {
             try? FileManager.default.removeItem(at: directory)
             throw LaunchError.writeFailed(error.localizedDescription)
         }
-        guard let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else {
-            try? FileManager.default.removeItem(at: directory)
-            throw LaunchError.terminalUnavailable
-        }
-        NSWorkspace.shared.open([scriptURL], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())
-        return Launch(markerURL: markerURL, directoryURL: directory)
+        return (Launch(markerURL: markerURL, directoryURL: directory), scriptURL)
     }
 
-    /// 표시 파일이 생기면 true, 시간이 다 되거나 취소되면 false다.
+    /// 로그인 명령이 끝나거나 끊겨 표시 파일이 생기면 true, 시간이 다 되거나 취소되면 false다.
+    /// 로그인 성공 여부는 deepK가 이어서 연결을 확인해 판단한다.
     static func waitForCompletion(_ launch: Launch, timeout: TimeInterval) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline, !Task.isCancelled {
