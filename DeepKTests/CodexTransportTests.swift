@@ -21,6 +21,10 @@ private enum CodexTransportTests {
         await expiredLoginIsReportedAfterOneFreshRetry()
         await browserLoginCompletionIsDelivered()
         await authFileChangeRestartsAppServer()
+        await authFileChangeWaitsForRunningTranslation()
+        await translationRetryKeepsBrowserLoginAlive()
+        await loginWaitersSettleWithoutTheNotification()
+        authenticationClassificationIgnoresContextLength()
         await externalAccountModeChangeIsRejected()
         await completedThreadIsUnsubscribedAndLateOutputIsIgnored()
         await serverToolRequestIsRejected()
@@ -838,6 +842,125 @@ private enum CodexTransportTests {
         await client.disconnect()
     }
 
+    /// 번역이 요청을 기다리는 동안 로그인 파일이 바뀌고 앱 활성화 확인이 들어와도, 그 번역의 프로세스를 끊지 않는다.
+    /// 재시작은 번역이 끝난 뒤의 확인으로 미룬다.
+    private static func authFileChangeWaitsForRunningTranslation() async {
+        let callCountFile = temporaryMarker(named: "auth-file-busy-calls")
+        let threadStartMarker = temporaryMarker(named: "auth-file-busy-thread")
+        let codexHome = FileManager.default.temporaryDirectory
+            .appendingPathComponent("deepk-codex-home-\(UUID().uuidString)", isDirectory: true)
+        let authFile = codexHome.appendingPathComponent("auth.json")
+        defer {
+            try? FileManager.default.removeItem(at: codexHome)
+            try? FileManager.default.removeItem(at: threadStartMarker)
+        }
+        do {
+            try FileManager.default.createDirectory(at: codexHome, withIntermediateDirectories: true)
+            try Data("{\"auth_mode\":\"chatgpt\"}".utf8).write(to: authFile)
+        } catch {
+            fail("could not prepare the auth file fixture: \(error)")
+        }
+        let client = makeClient(
+            mode: "auth-file", threadStartMarker: threadStartMarker, threadStartDelay: 1,
+            callCountFile: callCountFile, codexHome: codexHome
+        )
+        do {
+            try await client.connect(forceRefresh: true)
+            let translation = Task {
+                try await client.translate(text: "busy", source: "en", target: "ko", model: "fixture-model")
+            }
+            await waitForMarker(threadStartMarker, label: "thread/start of the running translation")
+            try Data("{\"auth_mode\":\"chatgpt\",\"tokens\":{\"refreshed\":true}}".utf8).write(to: authFile)
+            try await client.connect(forceRefresh: true)
+            let translated = try await translation.value
+            require(translated == "안녕하세요", "a running translation must survive a concurrent connection check")
+            var calls = readCallLog(callCountFile)
+            require(callCount("initialize", in: calls) == 1, "the restart must wait for the running translation")
+
+            // 번역 직후의 대기 스레드 준비(같은 1초 지연)도 이 프로세스를 쓰므로, 그것이 끝난 뒤의 확인에서 재시작한다.
+            for _ in 0..<10 where callCount("initialize", in: readCallLog(callCountFile)) < 2 {
+                try await client.connect(forceRefresh: true)
+                try await Task.sleep(for: .milliseconds(300))
+            }
+            calls = readCallLog(callCountFile)
+            require(callCount("initialize", in: calls) == 2, "the deferred restart must happen once the app-server is idle")
+        } catch {
+            fail("busy auth file change fixture failed: \(error)")
+        }
+        await client.disconnect()
+    }
+
+    /// 로그인이 정말 만료된 채 브라우저 로그인을 기다리는 중에 번역하면, 그 재시도가 로그인 콜백을 띄운 프로세스를 끊지 않는다.
+    private static func translationRetryKeepsBrowserLoginAlive() async {
+        let callCountFile = temporaryMarker(named: "login-alive-calls")
+        let staleFile = temporaryMarker(named: "login-alive-stale")
+        defer { try? FileManager.default.removeItem(at: staleFile) }
+        let client = makeClient(mode: "stale-auth", callCountFile: callCountFile, staleAuthFile: staleFile)
+        do {
+            // 표시 파일의 시각을 미래로 두면 어느 프로세스든 낡은 토큰으로 본다.
+            try Data().write(to: staleFile)
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(3600)], ofItemAtPath: staleFile.path)
+            try await client.connect(forceRefresh: true)
+            let login = try await client.startChatGPTLogin()
+            let started = Date()
+            let waiter = Task { await client.waitForLoginCompletion(loginID: login.loginID, timeout: 2) }
+            do {
+                _ = try await client.translate(text: "during login", source: "en", target: "ko", model: "fixture-model")
+                fail("an expired login must not translate")
+            } catch let error as CodexTranslationClient.ClientError {
+                require(CodexTranslationClient.isAuthenticationFailure(error), "the expired login must be reported: \(error)")
+            }
+            let completed = await waiter.value
+            require(!completed && Date().timeIntervalSince(started) >= 1.5,
+                    "the browser login wait must run to its own timeout, not end with a restart")
+            let calls = readCallLog(callCountFile)
+            require(callCount("initialize", in: calls) == 1, "the app-server serving the browser login must not be restarted")
+        } catch {
+            fail("browser login during translation fixture failed: \(error)")
+        }
+        await client.disconnect()
+    }
+
+    /// 알림이 기다리기 전에 와도 결과를 놓치지 않고, 연결이 끊기면 기다림이 시간 초과 전에 바로 끝난다.
+    private static func loginWaitersSettleWithoutTheNotification() async {
+        let early = makeClient(mode: "login-complete")
+        do {
+            let login = try await early.startChatGPTLogin()
+            try await Task.sleep(for: .milliseconds(800))
+            let completed = await early.waitForLoginCompletion(loginID: login.loginID, timeout: 0.2)
+            require(completed, "a completion that arrived before the wait must be kept")
+        } catch {
+            fail("early login completion fixture failed: \(error)")
+        }
+        await early.disconnect()
+
+        let cut = makeClient(mode: "normal")
+        do {
+            let login = try await cut.startChatGPTLogin()
+            let started = Date()
+            let waiter = Task { await cut.waitForLoginCompletion(loginID: login.loginID, timeout: 10) }
+            try await Task.sleep(for: .milliseconds(200))
+            await cut.disconnect()
+            let completed = await waiter.value
+            require(!completed && Date().timeIntervalSince(started) < 5, "a disconnect must end the login wait at once")
+        } catch {
+            fail("login wait disconnect fixture failed: \(error)")
+        }
+        await cut.disconnect()
+    }
+
+    /// 토큰 수(컨텍스트 길이) 오류는 로그인 문제가 아니다. 인증 토큰 표현만 로그인 문제로 본다.
+    private static func authenticationClassificationIgnoresContextLength() {
+        typealias E = CodexTranslationClient.ClientError
+        require(!CodexTranslationClient.isAuthenticationFailure(E.turnFailed("This model's maximum context length is 400000 tokens.")),
+                "a context length error is not an authentication failure")
+        require(!CodexTranslationClient.isAuthenticationFailure(E.rpc(code: -32603, message: "too many tokens in input")),
+                "token counts are not authentication failures")
+        require(CodexTranslationClient.isAuthenticationFailure(E.rpc(code: -32603, message: "Your access token could not be refreshed. Please log out and sign in again.")),
+                "the real stale token message is an authentication failure")
+        require(CodexTranslationClient.isAuthenticationFailure(E.turnFailed("token_expired")), "an expired token code is an authentication failure")
+    }
+
     private static func externalAccountModeChangeIsRejected() async {
         let callCountFile = temporaryMarker(named: "account-switch-calls")
         let client = makeClient(mode: "account-switch", callCountFile: callCountFile)
@@ -1195,6 +1318,7 @@ private enum CodexTransportTests {
         marker: URL? = nil,
         unsubscribeMarker: URL? = nil,
         threadStartMarker: URL? = nil,
+        threadStartDelay: TimeInterval? = nil,
         turnStartMarker: URL? = nil,
         turnStartRelease: URL? = nil,
         callCountFile: URL? = nil,
@@ -1215,6 +1339,7 @@ private enum CodexTransportTests {
                 .appendingPathComponent("deepk-codex-home-unused-\(UUID().uuidString)", isDirectory: true)).path
         ]
         if let authErrorOnceFile { environment["DEEPK_AUTH_ERROR_ONCE_FILE"] = authErrorOnceFile.path }
+        if let threadStartDelay { environment["DEEPK_THREAD_START_DELAY"] = String(threadStartDelay) }
         if let staleAuthFile { environment["DEEPK_STALE_AUTH_FILE"] = staleAuthFile.path }
         if let environmentFile { environment["DEEPK_ENVIRONMENT_FILE"] = environmentFile.path }
         if let mcpNamesFile { environment["DEEPK_MCP_NAMES_FILE"] = mcpNamesFile.path }

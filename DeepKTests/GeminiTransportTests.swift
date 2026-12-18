@@ -101,6 +101,12 @@ for raw_line in sys.stdin:
             },
         })
     elif method == "session/new":
+        # stale_auth_new: 세션을 열 때 낡은 토큰이 드러나는 경우다(대기 세션이 없을 때의 번역·연결 확인).
+        stale_file = os.environ.get("FAKE_AGY_STALE_FILE")
+        if mode == "stale_auth_new" and stale_file and os.path.exists(stale_file) \
+                and os.path.getmtime(stale_file) >= process_started_at:
+            send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": "Authentication required"}})
+            continue
         if mode == "auth_error":
             send({
                 "jsonrpc": "2.0",
@@ -387,6 +393,8 @@ struct GeminiTransportTests {
         try await testProtocolEdgeCases(server: server, tempDir: tempDir)
         try await testAuthErrors(server: server, tempDir: tempDir)
         try await testStaleTokenRecoversOnFreshProcess(server: server, tempDir: tempDir)
+        try await testStaleSessionOpenRecoversOnFreshProcess(server: server, tempDir: tempDir)
+        try await testLoginCommandUsesTheTranslationCLI(server: server, tempDir: tempDir)
         try await testCrashImmediateFailureCleanupAndReconnect(server: server, tempDir: tempDir)
         try await testTimeoutSendsSessionCancel(server: server, tempDir: tempDir)
         try await testCancellationSendsSessionCancel(server: server, tempDir: tempDir)
@@ -764,6 +772,62 @@ struct GeminiTransportTests {
 
     /// 연결돼 있던 ACP 프로세스의 토큰이 낡으면 새 프로세스로 한 번 다시 보내 번역을 마친다.
     /// 새 프로세스에서도 인증 오류면 다시 보내지 않고 로그인 필요로 알린다.
+    /// 세션을 여는 단계(session/new)의 인증 오류도 낡은 토큰으로 보고 새 프로세스에서 한 번 다시 보낸다.
+    /// 한 번도 확인하지 않은 계정의 인증 오류는 다시 보내지 않는다.
+    private static func testStaleSessionOpenRecoversOnFreshProcess(server: URL, tempDir: URL) async throws {
+        let logURL = tempDir.appendingPathComponent("stale-new.jsonl")
+        let staleFile = tempDir.appendingPathComponent("stale-new-token")
+        let client = GeminiTranslationClient(configuration: .init(
+            executableURL: URL(fileURLWithPath: "/usr/bin/python3"),
+            arguments: [server.path],
+            environment: ["FAKE_AGY_MODE": "stale_auth_new", "FAKE_AGY_LOG": logURL.path, "FAKE_AGY_STALE_FILE": staleFile.path],
+            requestTimeout: 10,
+            translationTimeout: 10,
+            prewarmEnabled: false
+        ))
+        let first = try await client.translate(text: "First", source: "English", target: "Korean", model: "gemini-4-hydrogen-low")
+        precondition(first == "[gemini-4-hydrogen-low] 번역 결과", "the first translation should use the live login")
+        try Data().write(to: staleFile)
+        let second = try await client.translate(text: "Second", source: "English", target: "Korean", model: "gemini-4-hydrogen-low")
+        precondition(second == "[gemini-4-hydrogen-low] 번역 결과", "a stale token at session/new must recover on a fresh ACP process")
+        await client.disconnect()
+        let startups = try readLogEvents(at: logURL).filter { ($0["event"] as? String) == "startup" }.count
+        precondition(startups == 2, "session/new auth errors must restart the ACP process once, got \(startups)")
+
+        let neverLogURL = tempDir.appendingPathComponent("never-verified.jsonl")
+        let neverVerified = GeminiTranslationClient(configuration: .init(
+            executableURL: URL(fileURLWithPath: "/usr/bin/python3"),
+            arguments: [server.path],
+            environment: ["FAKE_AGY_MODE": "auth_error", "FAKE_AGY_LOG": neverLogURL.path],
+            requestTimeout: 10,
+            translationTimeout: 10,
+            prewarmEnabled: false
+        ))
+        do {
+            _ = try await neverVerified.translate(text: "Hello", source: "English", target: "Korean", model: "gemini-4-hydrogen-low")
+            await neverVerified.disconnect()
+            preconditionFailure("a logged-out account must not translate")
+        } catch GeminiTranslationClient.ClientError.authenticationRequired {
+        }
+        await neverVerified.disconnect()
+        let neverStartups = try readLogEvents(at: neverLogURL).filter { ($0["event"] as? String) == "startup" }.count
+        precondition(neverStartups == 1, "an account that was never verified must not be retried, got \(neverStartups)")
+    }
+
+    /// '다시 로그인'은 번역에 쓰는 것과 같은 agy로 `login`을 실행해야 한다. PATH의 다른 agy를 쓰면 다른 설치에 로그인한다.
+    private static func testLoginCommandUsesTheTranslationCLI(server: URL, tempDir: URL) async throws {
+        let client = GeminiTranslationClient(configuration: .init(
+            executableURL: URL(fileURLWithPath: "/usr/bin/python3"),
+            arguments: [server.path],
+            environment: ["FAKE_AGY_MODE": "normal", "FAKE_AGY_LOG": tempDir.appendingPathComponent("login-command.jsonl").path],
+            prewarmEnabled: false
+        ))
+        let command = await client.loginCommand()
+        precondition(command.first == "/usr/bin/python3" && command.last == "login" && command.contains(server.path),
+                     "the login command must use the translation executable: \(command)")
+        await client.disconnect()
+    }
+
     private static func testStaleTokenRecoversOnFreshProcess(server: URL, tempDir: URL) async throws {
         let logURL = tempDir.appendingPathComponent("stale.jsonl")
         let staleFile = tempDir.appendingPathComponent("stale-token")

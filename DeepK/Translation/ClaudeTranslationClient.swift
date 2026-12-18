@@ -27,7 +27,7 @@ public actor ClaudeTranslationClient {
     private static let nonSubscriptionKeyPrefix = "Claude Code가 구독이 아닌 인증"
 
     /// deepK가 구독 확인에서 스스로 막은 오류다. 낡은 토큰이 아니므로 다시 보내지 않는다.
-    private static func isSubscriptionGateMessage(_ message: String) -> Bool {
+    static func isSubscriptionGateMessage(_ message: String) -> Bool {
         message == subscriptionRequiredMessage || message == loginExpiredMessage
             || message.hasPrefix(nonSubscriptionKeyPrefix)
     }
@@ -2491,7 +2491,7 @@ public actor ClaudeTranslationClient {
         return result
     }
 
-    private static func looksLikeAuthenticationError(_ message: String) -> Bool {
+    static func looksLikeAuthenticationError(_ message: String) -> Bool {
         let normalized = message.lowercased()
         return [
             "authentication",

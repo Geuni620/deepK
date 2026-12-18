@@ -940,6 +940,8 @@ public actor CodexTranslationClient {
 
         let totalStart = DispatchTime.now().uptimeNanoseconds
         try Task.checkCancellation()
+        // 이 번역을 세기 전에 확인한다. 센 뒤의 connect()는 자기 자신을 진행 중인 번역으로 보고 재시작을 미룬다.
+        restartTransportIfStale()
         activeTranslations += 1
         defer {
             activeTranslations -= 1
@@ -1176,14 +1178,17 @@ public actor CodexTranslationClient {
         needsFreshTransport = true
     }
 
-    /// 인증 오류 뒤, 또는 로그인 파일이 바뀐 뒤 첫 연결에서 app-server를 새로 띄운다. 진행 중인 turn이 있으면 그 turn이 끝난 뒤로 미룬다.
+    /// 인증 오류 뒤, 또는 로그인 파일이 바뀐 뒤 첫 연결에서 app-server를 새로 띄운다.
+    /// 다른 번역·요청·브라우저 로그인 대기가 이 프로세스를 쓰는 중이면 끊지 않고, 모두 끝난 뒤의 연결로 미룬다.
+    /// 끊으면 그 요청은 인증 오류가 아닌 연결 끊김으로 실패하고, 로그인 콜백 서버도 함께 사라진다.
     /// 사용자가 끊은 것이 아니므로 대기 스레드 목표는 남겨 새 프로세스에서 다시 준비한다.
     private func restartTransportIfStale() {
         if !needsFreshTransport, process != nil, let launchedAuthFile,
            Self.authFileStamp(at: launchedAuthFile.url) != launchedAuthFile.stamp {
             needsFreshTransport = true
         }
-        guard needsFreshTransport, turnWaiters.isEmpty else { return }
+        guard needsFreshTransport, activeTranslations == 0, turnWaiters.isEmpty, pendingResponses.isEmpty,
+              loginWaiters.isEmpty else { return }
         needsFreshTransport = false
         guard didInitialize || process != nil || startTask != nil else { return }
         let model = prewarmModel, tier = prewarmFastServiceTier, activity = lastPrewarmActivity

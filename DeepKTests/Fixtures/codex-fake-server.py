@@ -257,6 +257,10 @@ for line in sys.stdin:
         if thread_start_marker:
             with open(thread_start_marker, "w", encoding="utf-8") as handle:
                 handle.write("received")
+        # 응답을 늦춰 번역이 요청을 기다리는 동안 다른 호출이 끼어드는 상황을 만든다.
+        thread_start_delay = os.environ.get("DEEPK_THREAD_START_DELAY")
+        if thread_start_delay:
+            time.sleep(float(thread_start_delay))
         params = message.get("params", {})
         if MODE == "recurring-interval":
             record_call("instructions", params.get("developerInstructions"))

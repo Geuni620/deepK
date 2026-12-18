@@ -624,6 +624,8 @@ public actor GeminiTranslationClient {
 
         let totalStart = DispatchTime.now().uptimeNanoseconds
         try Task.checkCancellation()
+        // 이 번역을 세기 전에 확인한다. 센 뒤의 connect()는 자기 자신을 진행 중인 번역으로 보고 재시작을 미룬다.
+        restartTransportIfStale()
         activeTranslations += 1
         defer {
             activeTranslations -= 1
@@ -998,10 +1000,11 @@ public actor GeminiTranslationClient {
         needsFreshTransport = true
     }
 
-    /// 인증 오류 뒤 첫 연결에서 ACP 프로세스를 새로 띄운다. 다른 세션이 진행 중이면 그 세션이 끝난 뒤로 미룬다.
-    /// 사용자가 끊은 것이 아니므로 대기 세션 목표는 남긴다.
+    /// 인증 오류 뒤 첫 연결에서 ACP 프로세스를 새로 띄운다. 다른 번역·세션·요청이 이 프로세스를 쓰는 중이면
+    /// 끊지 않고 모두 끝난 뒤의 연결로 미룬다. 사용자가 끊은 것이 아니므로 대기 세션 목표는 남긴다.
     private func restartTransportIfStale() {
-        guard needsFreshTransport, activeSessionIDs.isEmpty else { return }
+        guard needsFreshTransport, activeTranslations == 0, activeSessionIDs.isEmpty, pendingResponses.isEmpty
+        else { return }
         needsFreshTransport = false
         guard didInitialize || process != nil || startTask != nil else { return }
         resetTransport(clearPrewarmTarget: false)
@@ -1229,6 +1232,9 @@ public actor GeminiTranslationClient {
             )
         } catch {
             if isAuthenticationError(error) {
+                // 세션을 열 때의 인증 오류도 낡은 토큰일 수 있다. 다음 연결에서 새로 띄워 디스크·키체인의 로그인을 읽는다.
+                // 아래의 구독 티어 차단은 낡은 토큰이 아니므로 표시하지 않는다.
+                noteAuthenticationFailure()
                 throw ClientError.authenticationRequired(Self.loginRequiredMessage)
             }
             throw error

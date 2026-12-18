@@ -383,11 +383,35 @@ private enum ClaudeTransportTests {
             fail("unexpected authentication failure type: \(error)")
         }
         require(count(startMarker, "translation") == 2, "a connected auth error is resent exactly once: \(count(startMarker, "translation"))")
+        // 다시 보내기 전에 구독 로그인을 새로 확인해야 한다. 확인 없이 보내면 구독 확인을 건너뛴 재전송이다.
+        let events = (try? String(contentsOf: startMarker, encoding: .utf8))?
+            .split(whereSeparator: \.isNewline).map(String.init) ?? []
+        if let first = events.firstIndex(of: "translation"),
+           let second = events[(first + 1)...].firstIndex(of: "translation") {
+            require(events[(first + 1)..<second].contains("auth"), "the retry re-verifies the login first: \(events)")
+        } else {
+            fail("the retry fixture did not record two translations: \(events)")
+        }
         await client.disconnect()
         remove(startMarker)
     }
 
+    /// CLI가 로그인 만료를 알리는 실제 문구들은 인증 오류로 읽어야 다시 로그인 안내가 나온다.
+    static func authenticationMessagesAreRecognized() {
+        for message in [
+            "Not logged in · Please run /login",
+            "OAuth token has expired. Please obtain a new token or refresh your existing token.",
+            "API Error: 401 token expired",
+            "Invalid API key · Fix external API key"
+        ] {
+            require(ClaudeTranslationClient.looksLikeAuthenticationError(message), "recognized as a login problem: \(message)")
+        }
+        require(!ClaudeTranslationClient.looksLikeAuthenticationError("Prompt is too long: 210000 tokens > 200000 maximum"),
+                "a long prompt is not a login problem")
+    }
+
     static func loginExpiryIsParsed() {
+        authenticationMessagesAreRecognized()
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         require(ClaudeTranslationClient.loginHasExpired("2030-01-14T08:06:47.828Z", now: now) == false, "a future login is valid")
         require(ClaudeTranslationClient.loginHasExpired("2020-01-14T08:06:47.828Z", now: now), "a past login has expired")
