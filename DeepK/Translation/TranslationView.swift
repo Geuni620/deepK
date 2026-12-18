@@ -401,6 +401,8 @@ private struct FooterBar: View {
         switch action {
         case .connectProvider:
             textAction(DKLocalized("번역 제공자 연결 설정")) { model.presentSettingsWindow() }
+        case .reconnectProvider:
+            textAction(DKLocalized("다시 로그인…")) { model.reconnectSelectedProvider() }
         case .retranslate(let enabled):
             textAction(DKLocalized("다시 번역"), enabled: enabled) { model.retranslateSelection() }
         case .retry:
@@ -478,6 +480,14 @@ extension TranslationFooterState {
         input.unresolvedEcho = store.outputNotice == .unresolvedEcho
         input.isRetryingAfterEcho = store.isRetryingAfterEcho
         input.canRetranslateWholeDocument = model.canRetranslateWholeDocument
+        // 연결됐던 로그인을 잃었거나 CLI가 만료를 직접 알렸을 때만 바로 다시 로그인하게 한다.
+        // 처음 쓰는 사용자와 이미 로그인을 기다리는 중이면 기존 동작(설정 열기 등)을 두어,
+        // 같은 로그인을 겹쳐 열거나 설정 화면과 다른 버튼을 보이지 않는다.
+        if case .authenticationRequired = model.selectedProviderState,
+           model.shouldOfferReconnect(model.selectedProvider),
+           !model.providerAwaitingConfirmation.contains(model.selectedProvider) {
+            input.providerNeedsLogin = true
+        }
         self.init(input)
     }
 }

@@ -175,35 +175,6 @@
         }
       }
     },
-    "Claude Code CLI에서 구독 계정으로 로그인한 뒤 연결 확인을 눌러 주세요": {
-      "extractionState": "manual",
-      "localizations": {
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Claude Code CLI에서 구독 계정으로 로그인한 뒤 연결 확인을 눌러 주세요"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sign in to Claude Code CLI with your subscription, then check the connection"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Claude Code CLIに契約アカウントでログインして接続を確認してください"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "請在 Claude Code CLI 使用訂閱帳號登入，再確認連線"
-          }
-        }
-      }
-    },
     "Claude Code 로그아웃은 CLI에서 직접 관리해 주세요": {
       "extractionState": "manual",
       "localizations": {
@@ -2926,35 +2897,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "貼上"
-          }
-        }
-      }
-    },
-    "브라우저에서 로그인한 뒤 연결 확인을 눌러 주세요": {
-      "extractionState": "manual",
-      "localizations": {
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "브라우저에서 로그인한 뒤 연결 확인을 눌러 주세요"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sign in in your browser, then check the connection"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ブラウザでログインしてから接続を確認してください"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "請在瀏覽器登入後確認連線"
           }
         }
       }
@@ -9799,6 +9741,267 @@
           "stringUnit": {
             "state": "translated",
             "value": "需要 Google Antigravity CLI（agy）%1$@ 或更新版本。請從 antigravity.google 安裝，在終端機執行 agy login 登入 Google 帳號後再確認連線。\n\n搜尋順序：指定路徑 → AGY_EXECUTABLE・ANTIGRAVITY_CLI_PATH → ~/.local/bin・Homebrew・/usr/local/bin・Antigravity App → PATH。同層級內會使用最高版本。\n\n指定路徑：defaults write %2$@ geminiExecutablePath -string <路徑>\n清除指定：defaults delete %2$@ geminiExecutablePath"
+          }
+        }
+      }
+    },
+    "%1$@ 로그인이 만료되었습니다. 다시 로그인해 주세요": {
+      "extractionState": "manual",
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 로그인이 만료되었습니다. 다시 로그인해 주세요"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ sign-in has expired. Please sign in again"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ のログインの有効期限が切れました。もう一度ログインしてください"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 登入已過期，請重新登入"
+          }
+        }
+      }
+    },
+    "브라우저에서 로그인하면 자동으로 연결을 확인합니다": {
+      "extractionState": "manual",
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "브라우저에서 로그인하면 자동으로 연결을 확인합니다"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in in your browser and the connection is checked automatically"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ブラウザでログインすると自動的に接続を確認します"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在瀏覽器中登入後，會自動確認連線"
+          }
+        }
+      }
+    },
+    "터미널에서 로그인을 마치면 자동으로 연결을 확인합니다": {
+      "extractionState": "manual",
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "터미널에서 로그인을 마치면 자동으로 연결을 확인합니다"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finish signing in in Terminal and the connection is checked automatically"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ターミナルでログインを終えると自動的に接続を確認します"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在終端機完成登入後，會自動確認連線"
+          }
+        }
+      }
+    },
+    "다시 로그인…": {
+      "extractionState": "manual",
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다시 로그인…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign In Again…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再ログイン…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新登入…"
+          }
+        }
+      }
+    },
+    "터미널 앱을 열지 못했습니다": {
+      "extractionState": "manual",
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "터미널 앱을 열지 못했습니다"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't open Terminal"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ターミナルを開けませんでした"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法開啟終端機"
+          }
+        }
+      }
+    },
+    "로그인 스크립트를 만들지 못했습니다: %1$@": {
+      "extractionState": "manual",
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로그인 스크립트를 만들지 못했습니다: %1$@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't create the sign-in script: %1$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ログインスクリプトを作成できませんでした: %1$@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法建立登入指令碼：%1$@"
+          }
+        }
+      }
+    },
+    "deepK: %1$@ 로그인을 시작합니다. 브라우저가 열리면 구독 계정으로 로그인해 주세요.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "deepK: %1$@ 로그인을 시작합니다. 브라우저가 열리면 구독 계정으로 로그인해 주세요."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "deepK: Signing in to %1$@. When the browser opens, sign in with your subscription account."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "deepK: %1$@ のログインを開始します。ブラウザが開いたらサブスクリプションのアカウントでログインしてください。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "deepK：開始登入 %1$@。瀏覽器開啟後，請使用訂閱帳號登入。"
+          }
+        }
+      }
+    },
+    "로그인을 마쳤습니다. 이 창을 닫고 deepK로 돌아가세요.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로그인을 마쳤습니다. 이 창을 닫고 deepK로 돌아가세요."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Signed in. Close this window and return to deepK."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ログインが完了しました。このウィンドウを閉じて deepK に戻ってください。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登入完成。請關閉此視窗並返回 deepK。"
+          }
+        }
+      }
+    },
+    "로그인을 마치지 못했습니다. 위 메시지를 확인해 주세요.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로그인을 마치지 못했습니다. 위 메시지를 확인해 주세요."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign-in didn't finish. Check the message above."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ログインを完了できませんでした。上のメッセージを確認してください。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能完成登入，請查看上方訊息。"
           }
         }
       }

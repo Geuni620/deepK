@@ -161,6 +161,11 @@ swiftc "$PROJECT_ROOT/DeepK/Localization.swift" -swift-version 6 -warnings-as-er
 "$TEST_DIR/TranslationFooterState"
 
 swiftc "$PROJECT_ROOT/DeepK/Localization.swift" -swift-version 6 -warnings-as-errors -module-cache-path "$TEST_DIR/cache" \
+  "$PROJECT_ROOT/DeepK/Settings/TerminalLogin.swift" \
+  "$PROJECT_ROOT/DeepKTests/TerminalLoginTests.swift" -o "$TEST_DIR/TerminalLogin"
+"$TEST_DIR/TerminalLogin"
+
+swiftc "$PROJECT_ROOT/DeepK/Localization.swift" -swift-version 6 -warnings-as-errors -module-cache-path "$TEST_DIR/cache" \
   "${RESULT_VIEW_SOURCES[@]}" \
   "$PROJECT_ROOT/DeepKTests/Fixtures/ResultStyleFixtures.swift" \
   "$PROJECT_ROOT/DeepKTests/ResultStyleTests.swift" -o "$TEST_DIR/ResultStyle"
