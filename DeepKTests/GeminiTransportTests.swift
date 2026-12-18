@@ -25,10 +25,12 @@ import json
 import os
 import select
 import sys
+import threading
 import time
 
 mode = os.environ.get("FAKE_AGY_MODE", "ok")
 log_path = os.environ.get("FAKE_AGY_LOG")
+stdout_lock = threading.Lock()
 
 def log(event):
     if not log_path:
@@ -37,8 +39,9 @@ def log(event):
         handle.write(json.dumps(event, ensure_ascii=False) + "\n")
 
 def send(obj):
-    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
-    sys.stdout.flush()
+    with stdout_lock:
+        sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
 
 process_started_at = time.time()
 cwd = os.getcwd()
@@ -146,11 +149,25 @@ for raw_line in sys.stdin:
     elif method == "session/set_mode":
         send({"jsonrpc": "2.0", "id": req_id, "result": {}})
     elif method == "session/set_model":
+        stale_file = os.environ.get("FAKE_AGY_STALE_FILE")
+        if mode == "stale_auth_set_model" and stale_file and os.path.exists(stale_file) \
+                and os.path.getmtime(stale_file) >= process_started_at:
+            send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": "Authentication required"}})
+            continue
         sid = params["sessionId"]
         active_models[sid] = params["modelId"]
         send({"jsonrpc": "2.0", "id": req_id, "result": {}})
     elif method == "session/close":
-        send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+        close_delay = os.environ.get("FAKE_AGY_CLOSE_DELAY")
+        if close_delay:
+            delay = float(close_delay)
+            delayed_id = req_id
+            threading.Thread(
+                target=lambda: (time.sleep(delay), send({"jsonrpc": "2.0", "id": delayed_id, "result": {}})),
+                daemon=True,
+            ).start()
+        else:
+            send({"jsonrpc": "2.0", "id": req_id, "result": {}})
     elif method == "session/cancel":
         log({"event": "cancelled", "sessionId": params.get("sessionId")})
     elif method == "session/prompt":
@@ -394,6 +411,8 @@ struct GeminiTransportTests {
         try await testAuthErrors(server: server, tempDir: tempDir)
         try await testStaleTokenRecoversOnFreshProcess(server: server, tempDir: tempDir)
         try await testStaleSessionOpenRecoversOnFreshProcess(server: server, tempDir: tempDir)
+        try await testStaleSetModelRecoversOnFreshProcess(server: server, tempDir: tempDir)
+        try await testDelayedSessionCloseDoesNotBlockStaleRestart(server: server, tempDir: tempDir)
         try await testLoginCommandUsesTheTranslationCLI(server: server, tempDir: tempDir)
         try await testCrashImmediateFailureCleanupAndReconnect(server: server, tempDir: tempDir)
         try await testTimeoutSendsSessionCancel(server: server, tempDir: tempDir)
@@ -826,6 +845,56 @@ struct GeminiTransportTests {
         precondition(command.first == "/usr/bin/python3" && command.last == "login" && command.contains(server.path),
                      "the login command must use the translation executable: \(command)")
         await client.disconnect()
+    }
+
+    /// 모델 전환(`session/set_model`)에서 낡은 토큰 인증 오류가 나도 새 ACP 프로세스로 한 번 회복해야 한다.
+    private static func testStaleSetModelRecoversOnFreshProcess(server: URL, tempDir: URL) async throws {
+        let logURL = tempDir.appendingPathComponent("stale-set-model.jsonl")
+        let staleFile = tempDir.appendingPathComponent("stale-set-model-token")
+        let client = GeminiTranslationClient(configuration: .init(
+            executableURL: URL(fileURLWithPath: "/usr/bin/python3"),
+            arguments: [server.path],
+            environment: ["FAKE_AGY_MODE": "stale_auth_set_model", "FAKE_AGY_LOG": logURL.path, "FAKE_AGY_STALE_FILE": staleFile.path],
+            requestTimeout: 10,
+            translationTimeout: 10,
+            prewarmEnabled: false
+        ))
+        let first = try await client.translate(text: "First", source: "English", target: "Korean", model: "gemini-4-neon-high")
+        precondition(first == "[gemini-4-neon-high] 번역 결과", "the first translation should use the default model")
+        try Data().write(to: staleFile)
+        let second = try await client.translate(text: "Second", source: "English", target: "Korean", model: "gemini-4-hydrogen-low")
+        precondition(second == "[gemini-4-hydrogen-low] 번역 결과", "stale auth at session/set_model must recover on a fresh ACP process")
+        await client.disconnect()
+        let startups = try readLogEvents(at: logURL).filter { ($0["event"] as? String) == "startup" }.count
+        precondition(startups == 2, "session/set_model auth errors must restart the ACP process once, got \(startups)")
+    }
+
+    /// 직전 번역의 best-effort `session/close`가 응답을 기다려도 낡은 토큰 재시작을 막지 않는다.
+    private static func testDelayedSessionCloseDoesNotBlockStaleRestart(server: URL, tempDir: URL) async throws {
+        let logURL = tempDir.appendingPathComponent("delayed-close.jsonl")
+        let staleFile = tempDir.appendingPathComponent("delayed-close-stale")
+        let client = GeminiTranslationClient(configuration: .init(
+            executableURL: URL(fileURLWithPath: "/usr/bin/python3"),
+            arguments: [server.path],
+            environment: [
+                "FAKE_AGY_MODE": "stale_auth",
+                "FAKE_AGY_LOG": logURL.path,
+                "FAKE_AGY_STALE_FILE": staleFile.path,
+                "FAKE_AGY_CLOSE_DELAY": "1.5"
+            ],
+            requestTimeout: 10,
+            translationTimeout: 10,
+            prewarmEnabled: false
+        ))
+        let first = try await client.translate(text: "First", source: "English", target: "Korean", model: "gemini-4-hydrogen-low")
+        precondition(first == "[gemini-4-hydrogen-low] 번역 결과", "the first translation should succeed")
+        try Data().write(to: staleFile)
+        try await Task.sleep(for: .milliseconds(100))
+        let second = try await client.translate(text: "Second", source: "English", target: "Korean", model: "gemini-4-hydrogen-low")
+        precondition(second == "[gemini-4-hydrogen-low] 번역 결과", "an in-flight session/close must not block stale-token recovery")
+        await client.disconnect()
+        let startups = try readLogEvents(at: logURL).filter { ($0["event"] as? String) == "startup" }.count
+        precondition(startups == 2, "stale ACP process must restart while session/close is pending, got \(startups)")
     }
 
     private static func testStaleTokenRecoversOnFreshProcess(server: URL, tempDir: URL) async throws {

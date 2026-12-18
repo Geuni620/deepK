@@ -18,10 +18,13 @@ private enum CodexTransportTests {
         await disconnectInvalidatesDiscoveryCache()
         await authenticationErrorInvalidatesDiscoveryCache()
         await staleTokenRecoversOnFreshAppServer()
+        await staleErrorNotificationRecoversOnFreshAppServer()
+        await delayedUnsubscribeDoesNotBlockStaleRestart()
         await expiredLoginIsReportedAfterOneFreshRetry()
         await browserLoginCompletionIsDelivered()
         await authFileChangeRestartsAppServer()
         await authFileChangeWaitsForRunningTranslation()
+        await connectFailureKeepsRunningTranslationAndLoginAlive()
         await translationRetryKeepsBrowserLoginAlive()
         await loginWaitersSettleWithoutTheNotification()
         authenticationClassificationIgnoresContextLength()
@@ -760,7 +763,50 @@ private enum CodexTransportTests {
         await client.disconnect()
     }
 
-    /// 새 app-server에서도 인증 오류면 로그인이 실제로 만료된 것이다. 한 번만 다시 보내고 오류를 알린다.
+    /// `"error"` 알림으로 온 낡은 토큰 인증 오류도 재시작 표시를 남겨 새 app-server에서 한 번 회복한다.
+    private static func staleErrorNotificationRecoversOnFreshAppServer() async {
+        let callCountFile = temporaryMarker(named: "stale-error-notif-calls")
+        let staleFile = temporaryMarker(named: "stale-error-notif")
+        defer { try? FileManager.default.removeItem(at: staleFile) }
+        let client = makeClient(mode: "stale-auth-error-notification", callCountFile: callCountFile, staleAuthFile: staleFile)
+        do {
+            let first = try await client.translate(text: "first", source: "en", target: "ko", model: "fixture-model")
+            require(first == "안녕하세요", "the first translation should succeed")
+            try Data().write(to: staleFile)
+            let second = try await client.translate(text: "second", source: "en", target: "ko", model: "fixture-model")
+            require(second == "안녕하세요", "an error notification with a stale token must recover on a fresh app-server")
+            let calls = await waitForCallCount(callCountFile, method: "turn/start", expected: 3, label: "stale error notification retry")
+            require(callCount("initialize", in: calls) == 2, "the error notification retry must use a fresh app-server")
+            require(callCount("turn/start", in: calls) == 3, "the error notification retry must happen once")
+        } catch {
+            fail("stale error notification fixture failed: \(error)")
+        }
+        await client.disconnect()
+    }
+
+    /// 직전 번역의 best-effort `thread/unsubscribe`가 아직 응답을 기다려도 낡은 토큰 재시작을 막지 않는다.
+    private static func delayedUnsubscribeDoesNotBlockStaleRestart() async {
+        let callCountFile = temporaryMarker(named: "delayed-unsub-calls")
+        let staleFile = temporaryMarker(named: "delayed-unsub-stale")
+        defer { try? FileManager.default.removeItem(at: staleFile) }
+        let client = makeClient(
+            mode: "stale-auth", callCountFile: callCountFile, staleAuthFile: staleFile, unsubscribeDelay: 1.5
+        )
+        do {
+            let first = try await client.translate(text: "first", source: "en", target: "ko", model: "fixture-model")
+            require(first == "안녕하세요", "the first translation should succeed")
+            try Data().write(to: staleFile)
+            // 직전 번역의 `thread/unsubscribe`가 pendingResponses에 등록되도록 짧게 양보한다.
+            try await Task.sleep(for: .milliseconds(100))
+            let second = try await client.translate(text: "second", source: "en", target: "ko", model: "fixture-model")
+            require(second == "안녕하세요", "an in-flight thread/unsubscribe must not block stale-token recovery")
+            let calls = await waitForCallCount(callCountFile, method: "initialize", expected: 2, label: "restart despite unsubscribe")
+            require(callCount("initialize", in: calls) == 2, "stale transport must restart while unsubscribe is pending")
+        } catch {
+            fail("delayed unsubscribe fixture failed: \(error)")
+        }
+        await client.disconnect()
+    }
     private static func expiredLoginIsReportedAfterOneFreshRetry() async {
         let callCountFile = temporaryMarker(named: "expired-auth-calls")
         let staleFile = temporaryMarker(named: "expired-auth")
@@ -870,6 +916,8 @@ private enum CodexTransportTests {
                 try await client.translate(text: "busy", source: "en", target: "ko", model: "fixture-model")
             }
             await waitForMarker(threadStartMarker, label: "thread/start of the running translation")
+            // 번역 중 대기 스레드 목표를 켜 두어, 번역이 끝날 때 낡은 프로세스에 불필요한 대기 스레드를 띄우지 않는지도 함께 본다.
+            await client.setPrewarm(model: "fixture-model", fastServiceTier: false, generation: 1)
             try Data("{\"auth_mode\":\"chatgpt\",\"tokens\":{\"refreshed\":true}}".utf8).write(to: authFile)
             try await client.connect(forceRefresh: true)
             let translated = try await translation.value
@@ -877,15 +925,67 @@ private enum CodexTransportTests {
             var calls = readCallLog(callCountFile)
             require(callCount("initialize", in: calls) == 1, "the restart must wait for the running translation")
 
-            // 번역 직후의 대기 스레드 준비(같은 1초 지연)도 이 프로세스를 쓰므로, 그것이 끝난 뒤의 확인에서 재시작한다.
-            for _ in 0..<10 where callCount("initialize", in: readCallLog(callCountFile)) < 2 {
-                try await client.connect(forceRefresh: true)
-                try await Task.sleep(for: .milliseconds(300))
-            }
+            // auth.json 변경이 표시됐으면 번역 직후 낡은 프로세스에 대기 스레드를 띄우지 않아야 한다.
+            try await Task.sleep(for: .milliseconds(200))
             calls = readCallLog(callCountFile)
-            require(callCount("initialize", in: calls) == 2, "the deferred restart must happen once the app-server is idle")
+            require(callCount("initialize", in: calls) == 1 && callCount("thread/start", in: calls) == 1,
+                    "ensurePrewarm must not run on a stale transport before the next explicit check")
+            try await client.connect(forceRefresh: true)
+            calls = readCallLog(callCountFile)
+            require(callCount("initialize", in: calls) == 2, "the deferred restart must happen immediately on the next idle connect")
         } catch {
             fail("busy auth file change fixture failed: \(error)")
+        }
+        await client.disconnect()
+    }
+
+    /// 번역이나 브라우저 로그인 대기가 프로세스를 쓰는 동안 `connect(forceRefresh:)`가 실패해도 진행 중인 작업을 끊지 않는다.
+    private static func connectFailureKeepsRunningTranslationAndLoginAlive() async {
+        let callCountFile = temporaryMarker(named: "connect-fail-busy-calls")
+        let threadStartMarker = temporaryMarker(named: "connect-fail-busy-thread")
+        let accountTypeFile = temporaryMarker(named: "connect-fail-busy-account")
+        defer {
+            try? FileManager.default.removeItem(at: threadStartMarker)
+            try? FileManager.default.removeItem(at: accountTypeFile)
+        }
+        do {
+            try Data("chatgpt".utf8).write(to: accountTypeFile)
+        } catch {
+            fail("could not prepare account type file: \(error)")
+        }
+        let client = makeClient(
+            mode: "normal", threadStartMarker: threadStartMarker, threadStartDelay: 0.8,
+            callCountFile: callCountFile, accountTypeFile: accountTypeFile
+        )
+        do {
+            try await client.connect(forceRefresh: true)
+            let translation = Task {
+                try await client.translate(text: "busy", source: "en", target: "ko", model: "fixture-model")
+            }
+            await waitForMarker(threadStartMarker, label: "thread/start for connect failure test")
+            try Data("none".utf8).write(to: accountTypeFile)
+            do {
+                try await client.connect(forceRefresh: true)
+                fail("connect must fail when account/read reports unauthenticated")
+            } catch CodexTranslationClient.ClientError.notAuthenticated {
+            }
+            let translated = try await translation.value
+            require(translated == "안녕하세요", "a failing connect must not kill a running translation")
+
+            let login = try await client.startChatGPTLogin()
+            let started = Date()
+            let waiter = Task { await client.waitForLoginCompletion(loginID: login.loginID, timeout: 1.5) }
+            try await Task.sleep(for: .milliseconds(100))
+            do {
+                try await client.connect(forceRefresh: true)
+                fail("connect must still fail while unauthenticated")
+            } catch CodexTranslationClient.ClientError.notAuthenticated {
+            }
+            let completed = await waiter.value
+            require(!completed && Date().timeIntervalSince(started) >= 1.2,
+                    "a failing connect must not tear down an active browser login waiter")
+        } catch {
+            fail("connect failure while busy fixture failed: \(error)")
         }
         await client.disconnect()
     }
@@ -943,10 +1043,42 @@ private enum CodexTransportTests {
             await cut.disconnect()
             let completed = await waiter.value
             require(!completed && Date().timeIntervalSince(started) < 5, "a disconnect must end the login wait at once")
+            let afterDisconnect = Date()
+            let idleResult = await cut.waitForLoginCompletion(loginID: "missing-after-disconnect", timeout: 10)
+            require(!idleResult && Date().timeIntervalSince(afterDisconnect) < 1,
+                    "waiting without a running app-server must return immediately")
         } catch {
             fail("login wait disconnect fixture failed: \(error)")
         }
         await cut.disconnect()
+
+        // 대기 Task가 취소되면 즉시 해제되어 이후 auth.json 변경 시 프로세스 재시작을 막지 않아야 한다.
+        let codexHome = FileManager.default.temporaryDirectory
+            .appendingPathComponent("deepk-codex-home-\(UUID().uuidString)", isDirectory: true)
+        let authFile = codexHome.appendingPathComponent("auth.json")
+        let callCountFile = temporaryMarker(named: "login-cancel-calls")
+        defer { try? FileManager.default.removeItem(at: codexHome) }
+        do {
+            try FileManager.default.createDirectory(at: codexHome, withIntermediateDirectories: true)
+            try Data("{\"auth_mode\":\"chatgpt\"}".utf8).write(to: authFile)
+            let cancelled = makeClient(mode: "auth-file", callCountFile: callCountFile, codexHome: codexHome)
+            let login = try await cancelled.startChatGPTLogin()
+            let started = Date()
+            let waiter = Task { await cancelled.waitForLoginCompletion(loginID: login.loginID, timeout: 10) }
+            try await Task.sleep(for: .milliseconds(150))
+            waiter.cancel()
+            let completed = await waiter.value
+            require(!completed && Date().timeIntervalSince(started) < 2,
+                    "cancelling the login wait task must settle at once")
+            try Data("{\"auth_mode\":\"chatgpt\",\"tokens\":{\"fresh\":true}}".utf8).write(to: authFile)
+            try await cancelled.connect(forceRefresh: true)
+            let calls = readCallLog(callCountFile)
+            require(callCount("initialize", in: calls) == 2,
+                    "a cancelled login wait must not keep blocking stale app-server restarts")
+            await cancelled.disconnect()
+        } catch {
+            fail("login wait cancellation fixture failed: \(error)")
+        }
     }
 
     /// 토큰 수(컨텍스트 길이) 오류는 로그인 문제가 아니다. 인증 토큰 표현만 로그인 문제로 본다.
@@ -1331,7 +1463,8 @@ private enum CodexTransportTests {
         mcpNamesFile: URL? = nil,
         authErrorOnceFile: URL? = nil,
         staleAuthFile: URL? = nil,
-        codexHome: URL? = nil
+        codexHome: URL? = nil,
+        unsubscribeDelay: TimeInterval? = nil
     ) -> CodexTranslationClient {
         // 사용자의 실제 ~/.codex/auth.json이 테스트 중에 바뀌어 app-server를 다시 띄우는 일이 없게 격리한다.
         var environment: [String: String] = [
@@ -1340,6 +1473,7 @@ private enum CodexTransportTests {
         ]
         if let authErrorOnceFile { environment["DEEPK_AUTH_ERROR_ONCE_FILE"] = authErrorOnceFile.path }
         if let threadStartDelay { environment["DEEPK_THREAD_START_DELAY"] = String(threadStartDelay) }
+        if let unsubscribeDelay { environment["DEEPK_UNSUBSCRIBE_DELAY"] = String(unsubscribeDelay) }
         if let staleAuthFile { environment["DEEPK_STALE_AUTH_FILE"] = staleAuthFile.path }
         if let environmentFile { environment["DEEPK_ENVIRONMENT_FILE"] = environmentFile.path }
         if let mcpNamesFile { environment["DEEPK_MCP_NAMES_FILE"] = mcpNamesFile.path }

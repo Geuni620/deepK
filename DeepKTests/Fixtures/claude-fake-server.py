@@ -332,6 +332,18 @@ def stream_main() -> None:
         )
         wait_for_eof_and_exit(1)
 
+    if mode == "empty-auth-error":
+        # 텍스트 없는 authentication_failed assistant 오류 뒤 result 없이 끝나는 경우다.
+        emit(
+            {
+                "type": "assistant",
+                "error": "authentication_failed",
+                "message": {"role": "assistant", "content": []},
+                "parent_tool_use_id": None,
+            }
+        )
+        raise SystemExit(1)
+
     if mode == "model-error":
         # 실제 CLI처럼 assistant 오류 분류와 is_error result를 함께 낸다.
         emit(

@@ -15,6 +15,8 @@ private enum ClaudeTransportTests {
         await emptyInputAndUnsupportedLogoutAreRejected()
         loginExpiryIsParsed()
         await expiredLoginIsRejectedBeforeInference()
+        await loggedOutIsDistinguishedFromNonSubscriptionAccount()
+        await emptyAuthenticationFailureIsRetriedOnce()
         await loginCommandUsesTheTranslationCLI()
         // 기존 경계 테스트는 stream 기본 경로와 one-shot 비상 경로를 모두 지난다.
         for transport in [Transport.automatic, .oneShotJSON] {
@@ -434,6 +436,54 @@ private enum ClaudeTransportTests {
             fail("unexpected expired-login failure type: \(error)")
         }
         require(count(startMarker, "translation") == 0, "an expired login must not reach inference")
+        await client.disconnect()
+        remove(startMarker)
+    }
+
+    /// 로그아웃(미로그인)은 구독 게이트이지만 계정 종류 불일치(API 계정)가 아니므로 만료 안내로 전환할 수 있어야 한다.
+    private static func loggedOutIsDistinguishedFromNonSubscriptionAccount() async {
+        let loggedOutClient = makeClient(mode: "normal", environment: ["DEEPK_CLAUDE_AUTH_MODE": "logged-out"])
+        do {
+            try await loggedOutClient.connect()
+            fail("a logged-out Claude account must not connect")
+        } catch let ClaudeTranslationClient.ClientError.authenticationRequired(message) {
+            require(ClaudeTranslationClient.isSubscriptionGateMessage(message), "logged-out is still a gate failure: \(message)")
+            require(!ClaudeTranslationClient.isNonSubscriptionAccountMessage(message),
+                    "logged-out must not be classified as a non-subscription API account: \(message)")
+        } catch {
+            fail("unexpected logged-out error: \(error)")
+        }
+        await loggedOutClient.disconnect()
+
+        let apiKeyClient = makeClient(mode: "normal", environment: ["DEEPK_CLAUDE_AUTH_MODE": "api-key"])
+        do {
+            try await apiKeyClient.connect()
+            fail("an API-key Claude account must not connect")
+        } catch let ClaudeTranslationClient.ClientError.authenticationRequired(message) {
+            require(ClaudeTranslationClient.isNonSubscriptionAccountMessage(message),
+                    "an API-key account must be classified as non-subscription: \(message)")
+        } catch {
+            fail("unexpected api-key error: \(error)")
+        }
+        await apiKeyClient.disconnect()
+    }
+
+    /// 본문이 비어 있는 `authentication_failed`도 구독 게이트 메시지로 오분류되지 않고 한 번 다시 시도해야 한다.
+    private static func emptyAuthenticationFailureIsRetriedOnce() async {
+        let startMarker = temporaryMarker(named: "empty-auth-retry-start")
+        let client = makeClient(mode: "empty-auth-error", startMarker: startMarker, transport: .automatic)
+        do {
+            try await client.connect()
+            _ = try await client.translate(text: "Hello", source: "en", target: "ko")
+            fail("empty authentication_failed must fail")
+        } catch let ClaudeTranslationClient.ClientError.authenticationRequired(message) {
+            require(!ClaudeTranslationClient.isSubscriptionGateMessage(message),
+                    "empty authentication_failed must not use a subscription gate message: \(message)")
+        } catch {
+            fail("unexpected empty auth error: \(error)")
+        }
+        require(count(startMarker, "translation") == 2,
+                "empty authentication_failed must be retried once: \(count(startMarker, "translation"))")
         await client.disconnect()
         remove(startMarker)
     }

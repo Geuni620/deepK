@@ -397,6 +397,9 @@ public actor GeminiTranslationClient {
     private var isolatedWorkingDirectory: URL?
     private var isolatedAppDataDirectory: URL?
     private var pendingResponses: [String: ResponseContinuation] = [:]
+    /// 프로세스를 종료하면 함께 정리되는 best-effort 정리 요청(`session/close`)이다.
+    /// 이 요청이 응답을 기다리는 동안에도 stale transport 재시작을 막지 않는다.
+    private var bestEffortRequestIDs = Set<String>()
     private var inFlightRequestIDs = Set<String>()
     private var cancelledSessionNewRequestIDs = Set<String>()
     private var earlyResponses: [String: Result<JSONValue, ClientError>] = [:]
@@ -593,6 +596,10 @@ public actor GeminiTranslationClient {
             )
         } catch {
             guard hadVerifiedAccount, needsFreshTransport, isAuthenticationError(error), !Task.isCancelled else {
+                throw error
+            }
+            // 다른 번역이 프로세스를 쓰는 중이면 재시작을 미룬다. 낡은 프로세스에 헛된 재시도를 보내지 않는다.
+            guard restartTransportIfStale() else {
                 throw error
             }
             onStreamingReset?()
@@ -825,6 +832,7 @@ public actor GeminiTranslationClient {
 
         let continuations = pendingResponses.values
         pendingResponses.removeAll()
+        bestEffortRequestIDs.removeAll()
         for continuation in continuations {
             continuation.resume(throwing: ClientError.notConnected)
         }
@@ -873,7 +881,7 @@ public actor GeminiTranslationClient {
     }
 
     private func ensurePrewarm() {
-        guard configuration.prewarmEnabled, !systemAsleep, prewarmIsActive,
+        guard configuration.prewarmEnabled, !systemAsleep, prewarmIsActive, !needsFreshTransport,
               let model = prewarmModel, didInitialize, accountLabel != nil,
               preparedSession == nil, preparationTask == nil, activeTranslations == 0,
               prewarmBackoffUntil.map({ prewarmClock.now >= $0 }) ?? true
@@ -1000,14 +1008,21 @@ public actor GeminiTranslationClient {
         needsFreshTransport = true
     }
 
+    private var hasBlockingPendingResponses: Bool {
+        pendingResponses.keys.contains { !bestEffortRequestIDs.contains($0) }
+    }
+
     /// 인증 오류 뒤 첫 연결에서 ACP 프로세스를 새로 띄운다. 다른 번역·세션·요청이 이 프로세스를 쓰는 중이면
     /// 끊지 않고 모두 끝난 뒤의 연결로 미룬다. 사용자가 끊은 것이 아니므로 대기 세션 목표는 남긴다.
-    private func restartTransportIfStale() {
-        guard needsFreshTransport, activeTranslations == 0, activeSessionIDs.isEmpty, pendingResponses.isEmpty
-        else { return }
+    @discardableResult
+    private func restartTransportIfStale() -> Bool {
+        guard needsFreshTransport else { return false }
+        guard activeTranslations == 0, activeSessionIDs.isEmpty, !hasBlockingPendingResponses
+        else { return false }
         needsFreshTransport = false
-        guard didInitialize || process != nil || startTask != nil else { return }
+        guard didInitialize || process != nil || startTask != nil else { return true }
         resetTransport(clearPrewarmTarget: false)
+        return true
     }
 
     private func startIfNeeded() async throws {
@@ -1305,15 +1320,23 @@ public actor GeminiTranslationClient {
     private func setSessionModel(sessionID: String, model: String, generation: UInt64) async throws {
         try Task.checkCancellation()
         guard generation == transportGeneration else { throw ClientError.notConnected }
-        _ = try await request(
-            method: "session/set_model",
-            params: .object([
-                "sessionId": .string(sessionID),
-                "modelId": .string(model)
-            ]),
-            timeout: configuration.requestTimeout,
-            expectedGeneration: generation
-        )
+        do {
+            _ = try await request(
+                method: "session/set_model",
+                params: .object([
+                    "sessionId": .string(sessionID),
+                    "modelId": .string(model)
+                ]),
+                timeout: configuration.requestTimeout,
+                expectedGeneration: generation
+            )
+        } catch {
+            if isAuthenticationError(error) {
+                noteAuthenticationFailure()
+                throw ClientError.authenticationRequired(Self.loginRequiredMessage)
+            }
+            throw error
+        }
     }
 
     private func closeSession(sessionID: String, generation: UInt64) async {
@@ -1322,7 +1345,8 @@ public actor GeminiTranslationClient {
             method: "session/close",
             params: .object(["sessionId": .string(sessionID)]),
             timeout: min(configuration.requestTimeout, 5),
-            expectedGeneration: generation
+            expectedGeneration: generation,
+            blocksTransportRestart: false
         )
     }
 
@@ -1341,7 +1365,8 @@ public actor GeminiTranslationClient {
         params: JSONValue,
         timeout: TimeInterval,
         expectedGeneration: UInt64? = nil,
-        closeReturnedSessionIfCancelled: Bool = false
+        closeReturnedSessionIfCancelled: Bool = false,
+        blocksTransportRestart: Bool = true
     ) async throws -> JSONValue {
         guard process != nil, inputHandle != nil, !streamClosed else {
             throw terminalError ?? ClientError.notConnected
@@ -1357,6 +1382,10 @@ public actor GeminiTranslationClient {
         requestCounter += 1
         let requestID = requestCounter
         let key = String(requestID)
+        if !blocksTransportRestart {
+            bestEffortRequestIDs.insert(key)
+        }
+        defer { bestEffortRequestIDs.remove(key) }
 
         let payload: JSONValue = .object([
             "jsonrpc": .string("2.0"),
@@ -1721,6 +1750,7 @@ public actor GeminiTranslationClient {
     private func failAllPending(with error: Error) {
         let continuations = pendingResponses.values
         pendingResponses.removeAll()
+        bestEffortRequestIDs.removeAll()
         inFlightRequestIDs.removeAll()
         for continuation in continuations {
             continuation.resume(throwing: error)

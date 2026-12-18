@@ -426,12 +426,16 @@ public actor CodexTranslationClient {
     private var stderrTask: Task<Void, Never>?
     private var isolatedWorkingDirectory: URL?
     private var pendingResponses: [String: ResponseContinuation] = [:]
+    /// 프로세스를 종료하면 함께 정리되는 best-effort 정리 요청(구독 해제·턴 중단·취소 드레인)이다.
+    /// 이 요청이 응답을 기다리는 동안에도 stale transport 재시작을 막지 않는다.
+    private var bestEffortRequestIDs = Set<String>()
     // 요청을 쓴 뒤 continuation을 등록하기 전에 응답이 도착할 수 있다.
     // 읽기를 막지 않고 이 경합을 처리하도록 응답을 잠시 보관한다.
     private var earlyResponses: [String: Result<JSONValue, ClientError>] = [:]
     private var responseCleanup: [String: ResponseCleanup] = [:]
     private var turnWaiters: [String: TurnContinuation] = [:]
     private var completedTurns: [String: JSONValue] = [:]
+    private var failedTurns: [String: ClientError] = [:]
     private var agentMessageDeltas: [String: String] = [:]
     private var streamHandlers: [String: @Sendable (String) -> Void] = [:]
     private var requestCounter = 0
@@ -526,7 +530,7 @@ public actor CodexTranslationClient {
     }
 
     private func ensurePrewarm() {
-        guard configuration.prewarmEnabled, !systemAsleep, prewarmIsActive,
+        guard configuration.prewarmEnabled, !systemAsleep, prewarmIsActive, !needsFreshTransport,
               let model = prewarmModel, didInitialize, let account,
               preparedThread == nil, preparationTask == nil, activeTranslations == 0,
               prewarmBackoffUntil.map({ prewarmClock.now >= $0 }) ?? true else { return }
@@ -747,6 +751,7 @@ public actor CodexTranslationClient {
         // 시작 실패는 시작 작업이 직접 정리한다. 기다리던 호출의 취소나 실패로 연결을 끊으면
         // 같은 시작을 기다리는 다른 요청과 진행 중인 탐색까지 함께 실패한다.
         try await startIfNeeded()
+        let generation = transportGeneration
 
         do {
             let refreshedAccount = try await readAccount()
@@ -754,7 +759,20 @@ public actor CodexTranslationClient {
             self.account = refreshedAccount
             if forceRefresh { try await refreshMCPServerNames() }
         } catch {
-            disconnect()
+            if !(error is CancellationError), generation == transportGeneration {
+                if activeTranslations == 0, turnWaiters.isEmpty, loginWaiters.isEmpty {
+                    let model = prewarmModel, tier = prewarmFastServiceTier, activity = lastPrewarmActivity
+                    disconnect()
+                    prewarmModel = model
+                    prewarmFastServiceTier = tier
+                    lastPrewarmActivity = activity
+                } else {
+                    invalidateDiscoveryCache()
+                    if isAuthenticationError(error) {
+                        needsFreshTransport = true
+                    }
+                }
+            }
             throw error
         }
     }
@@ -794,20 +812,41 @@ public actor CodexTranslationClient {
         }
     }
 
-    /// 브라우저 로그인이 끝날 때까지 기다린다. 성공이면 true, 실패·시간 초과·연결 종료면 false다.
+    /// 브라우저 로그인이 끝날 때까지 기다린다. 성공이면 true, 실패·시간 초과·취소·연결 종료면 false다.
     /// 끝난 뒤 connect(forceRefresh:)로 계정을 다시 확인한다.
     public func waitForLoginCompletion(loginID: String, timeout: TimeInterval) async -> Bool {
         if let outcome = loginOutcomes.removeValue(forKey: loginID) { return outcome }
+        guard !Task.isCancelled, process != nil, didInitialize else { return false }
         let timeoutTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(timeout))
             await self?.resumeLoginWaiter(loginID: loginID, success: false)
         }
         defer { timeoutTask.cancel() }
-        return await withCheckedContinuation { continuation in
-            if let previous = loginWaiters.updateValue(continuation, forKey: loginID) {
-                previous.resume(returning: false)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if let outcome = loginOutcomes.removeValue(forKey: loginID) {
+                    continuation.resume(returning: outcome)
+                    return
+                }
+                guard !Task.isCancelled, process != nil, didInitialize else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                if let previous = loginWaiters.updateValue(continuation, forKey: loginID) {
+                    previous.resume(returning: false)
+                }
+            }
+        } onCancel: {
+            Task { [weak self] in
+                await self?.resumeLoginWaiter(loginID: loginID, success: false)
             }
         }
+    }
+
+    /// 진행 중인 브라우저 로그인 대기를 즉시 해제한다. 수동 연결 확인이나 재로그인 직전에
+    /// 취소된 대기가 `loginWaiters`에 남아 프로세스 재시작을 막지 않도록 호출한다.
+    public func cancelLoginWaits() {
+        failLoginWaiters()
     }
 
     @discardableResult
@@ -912,6 +951,10 @@ public actor CodexTranslationClient {
             // 계정 종류가 바뀐 것(API 키 등)은 낡은 토큰이 아니다. 새 프로세스로 덮어 번역하지 않는다.
             if case ClientError.unsupportedAccountType = error { throw error }
             guard hadVerifiedAccount, needsFreshTransport, isAuthenticationError(error), !Task.isCancelled else {
+                throw error
+            }
+            // 다른 번역이나 로그인 대기가 프로세스를 쓰는 중이면 재시작을 미룬다. 낡은 프로세스에 헛된 재시도를 보내지 않는다.
+            guard restartTransportIfStale() else {
                 throw error
             }
             return try await translateOnce(
@@ -1066,6 +1109,11 @@ public actor CodexTranslationClient {
             })
         } catch is CancellationError {
             throw CancellationError()
+        } catch {
+            if isAuthenticationError(error) {
+                noteAuthenticationFailure()
+            }
+            throw error
         }
 
         let translation: String
@@ -1107,6 +1155,7 @@ public actor CodexTranslationClient {
         earlyResponses.removeAll()
         responseCleanup.removeAll()
         completedTurns.removeAll()
+        failedTurns.removeAll()
         agentMessageDeltas.removeAll()
         streamHandlers.removeAll()
         retiredTurnIDs.removeAll()
@@ -1114,6 +1163,7 @@ public actor CodexTranslationClient {
 
         let responseContinuations = pendingResponses.values
         pendingResponses.removeAll()
+        bestEffortRequestIDs.removeAll()
         for continuation in responseContinuations {
             continuation.resume(throwing: ClientError.notConnected)
         }
@@ -1178,24 +1228,31 @@ public actor CodexTranslationClient {
         needsFreshTransport = true
     }
 
+    private var hasBlockingPendingResponses: Bool {
+        pendingResponses.keys.contains { !bestEffortRequestIDs.contains($0) }
+    }
+
     /// 인증 오류 뒤, 또는 로그인 파일이 바뀐 뒤 첫 연결에서 app-server를 새로 띄운다.
     /// 다른 번역·요청·브라우저 로그인 대기가 이 프로세스를 쓰는 중이면 끊지 않고, 모두 끝난 뒤의 연결로 미룬다.
     /// 끊으면 그 요청은 인증 오류가 아닌 연결 끊김으로 실패하고, 로그인 콜백 서버도 함께 사라진다.
     /// 사용자가 끊은 것이 아니므로 대기 스레드 목표는 남겨 새 프로세스에서 다시 준비한다.
-    private func restartTransportIfStale() {
+    @discardableResult
+    private func restartTransportIfStale() -> Bool {
         if !needsFreshTransport, process != nil, let launchedAuthFile,
            Self.authFileStamp(at: launchedAuthFile.url) != launchedAuthFile.stamp {
             needsFreshTransport = true
         }
-        guard needsFreshTransport, activeTranslations == 0, turnWaiters.isEmpty, pendingResponses.isEmpty,
-              loginWaiters.isEmpty else { return }
+        guard needsFreshTransport else { return false }
+        guard activeTranslations == 0, turnWaiters.isEmpty, !hasBlockingPendingResponses,
+              loginWaiters.isEmpty else { return false }
         needsFreshTransport = false
-        guard didInitialize || process != nil || startTask != nil else { return }
+        guard didInitialize || process != nil || startTask != nil else { return true }
         let model = prewarmModel, tier = prewarmFastServiceTier, activity = lastPrewarmActivity
         disconnect()
         prewarmModel = model
         prewarmFastServiceTier = tier
         lastPrewarmActivity = activity
+        return true
     }
 
     /// 계층은 생략하지 않고 항상 명시한다. 생략하면 스레드는 사용자 설정을, turn은 스레드 계층을 물려받는다.
@@ -2275,6 +2332,7 @@ public actor CodexTranslationClient {
 
     private func retireTurn(_ turnID: String) {
         completedTurns.removeValue(forKey: turnID)
+        failedTurns.removeValue(forKey: turnID)
         agentMessageDeltas.removeValue(forKey: turnID)
         streamHandlers.removeValue(forKey: turnID)
 
@@ -2291,7 +2349,8 @@ public actor CodexTranslationClient {
         _ = try? await request(
             method: "thread/unsubscribe",
             params: .object(["threadId": .string(threadID)]),
-            timeout: min(configuration.requestTimeout, 5)
+            timeout: min(configuration.requestTimeout, 5),
+            blocksTransportRestart: false
         )
     }
 
@@ -2388,7 +2447,8 @@ public actor CodexTranslationClient {
         params: JSONValue?,
         timeout: TimeInterval,
         retainThreadOnCancellation: Bool = false,
-        interruptTurnOnCancellationIn threadID: String? = nil
+        interruptTurnOnCancellationIn threadID: String? = nil,
+        blocksTransportRestart: Bool = true
     ) async throws -> JSONValue {
         guard process != nil, didInitialize || method == "initialize" else {
             throw ClientError.notConnected
@@ -2396,6 +2456,10 @@ public actor CodexTranslationClient {
 
         requestCounter += 1
         let id = "deepk-\(requestCounter)-\(UUID().uuidString)"
+        if !blocksTransportRestart {
+            bestEffortRequestIDs.insert(id)
+        }
+        defer { bestEffortRequestIDs.remove(id) }
         if let threadID {
             responseCleanup[id] = .turnStart(threadID: threadID, timeout: timeout, generation: transportGeneration)
         } else {
@@ -2578,6 +2642,8 @@ public actor CodexTranslationClient {
 
     private func drainCancelledTurnStart(id: String, threadID: String, timeout: TimeInterval, generation: UInt64) async {
         guard generation == transportGeneration, process != nil, didInitialize else { return }
+        bestEffortRequestIDs.insert(id)
+        defer { bestEffortRequestIDs.remove(id) }
         guard let response = try? await waitForResponse(id: id, timeout: timeout, operation: "cancelled turn/start cleanup"),
               let turnID = turnID(from: response) else { return }
         await cancelStartedTurn(threadID: threadID, turnID: turnID, generation: generation)
@@ -2595,6 +2661,8 @@ public actor CodexTranslationClient {
         generation: UInt64
     ) async {
         guard generation == transportGeneration, process != nil, didInitialize else { return }
+        bestEffortRequestIDs.insert(id)
+        defer { bestEffortRequestIDs.remove(id) }
         guard let response = try? await waitForResponse(
             id: id,
             timeout: timeout,
@@ -2614,6 +2682,9 @@ public actor CodexTranslationClient {
 
         if let completed = completedTurns.removeValue(forKey: turnID) {
             return completed
+        }
+        if let failed = failedTurns.removeValue(forKey: turnID) {
+            throw failed
         }
 
         do {
@@ -2650,6 +2721,8 @@ public actor CodexTranslationClient {
             try await withCheckedThrowingContinuation { (continuation: TurnContinuation) in
                 if let completed = completedTurns.removeValue(forKey: turnID) {
                     continuation.resume(returning: completed)
+                } else if let failed = failedTurns.removeValue(forKey: turnID) {
+                    continuation.resume(throwing: failed)
                 } else {
                     turnWaiters[turnID] = continuation
                 }
@@ -2678,7 +2751,8 @@ public actor CodexTranslationClient {
                 "threadId": .string(threadID),
                 "turnId": .string(turnID)
             ]),
-            timeout: min(configuration.requestTimeout, 5)
+            timeout: min(configuration.requestTimeout, 5),
+            blocksTransportRestart: false
         )
     }
 
@@ -2776,6 +2850,8 @@ public actor CodexTranslationClient {
                 ?? "Codex reported a turn error"
             if let continuation = turnWaiters.removeValue(forKey: turnID) {
                 continuation.resume(throwing: ClientError.turnFailed(message))
+            } else {
+                failedTurns[turnID] = .turnFailed(message)
             }
 
         default:
@@ -2796,6 +2872,7 @@ public actor CodexTranslationClient {
     private func failAll(with error: Error) {
         let responseContinuations = pendingResponses.values
         pendingResponses.removeAll()
+        bestEffortRequestIDs.removeAll()
         for continuation in responseContinuations {
             continuation.resume(throwing: error)
         }
@@ -2836,6 +2913,7 @@ public actor CodexTranslationClient {
         earlyResponses.removeAll()
         responseCleanup.removeAll()
         completedTurns.removeAll()
+        failedTurns.removeAll()
         agentMessageDeltas.removeAll()
         streamHandlers.removeAll()
         retiredTurnIDs.removeAll()

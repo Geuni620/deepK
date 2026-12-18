@@ -5,7 +5,10 @@ import json
 import os
 import re
 import sys
+import threading
 import time
+
+STDOUT_LOCK = threading.Lock()
 
 
 MODE = sys.argv[1] if len(sys.argv) > 1 else "normal"
@@ -95,8 +98,9 @@ def thread_config_is_safe(params):
 
 
 def send(message):
-    sys.stdout.write(json.dumps(message, ensure_ascii=False) + "\n")
-    sys.stdout.flush()
+    with STDOUT_LOCK:
+        sys.stdout.write(json.dumps(message, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
 
 
 def respond(request_id, result=None, error=None):
@@ -194,7 +198,7 @@ for line in sys.stdin:
         ACCOUNT_READ_COUNT += 1
         account_file = os.environ.get("DEEPK_ACCOUNT_TYPE_FILE")
         account_type = open(account_file, encoding="utf-8").read().strip() if account_file else "chatgpt"
-        if not LOGGED_IN_AT_START:
+        if not LOGGED_IN_AT_START or account_type == "none":
             respond(request_id, {"account": None, "requiresOpenaiAuth": True})
         elif MODE == "non-chatgpt" or (MODE == "account-switch" and ACCOUNT_READ_COUNT >= 2) or account_type == "apiKey":
             respond(
@@ -402,8 +406,19 @@ for line in sys.stdin:
                     },
                 }
             )
-        elif MODE in ("normal", "late", "auth-error", "stale-auth", "auth-file", "account-switch", "literal-echo", "mcp-removal-race", "recurring-interval") or IS_PREWARM or retried:
-            text = "안녕하세요" if MODE in ("normal", "auth-error", "stale-auth", "auth-file", "account-switch", "mcp-removal-race") or retried else ("첫 번째" if TURN_COUNT == 1 else "두 번째")
+        elif MODE == "stale-auth-error-notification" and stale_file and os.path.exists(stale_file) \
+                and os.path.getmtime(stale_file) >= PROCESS_STARTED_AT:
+            send(
+                {
+                    "method": "error",
+                    "params": {
+                        "turnId": CURRENT_TURN_ID,
+                        "error": {"message": "401 Unauthorized: Your access token could not be refreshed."},
+                    },
+                }
+            )
+        elif MODE in ("normal", "late", "auth-error", "stale-auth", "stale-auth-error-notification", "auth-file", "account-switch", "literal-echo", "mcp-removal-race", "recurring-interval") or IS_PREWARM or retried:
+            text = "안녕하세요" if MODE in ("normal", "auth-error", "stale-auth", "stale-auth-error-notification", "auth-file", "account-switch", "mcp-removal-race") or retried else ("첫 번째" if TURN_COUNT == 1 else "두 번째")
             if IS_PREWARM:
                 text = "안녕하세요"
             if MODE == "recurring-interval":
@@ -446,7 +461,16 @@ for line in sys.stdin:
         if marker:
             with open(marker, "a", encoding="utf-8") as handle:
                 handle.write(f"{message.get('params', {}).get('threadId', '')}\n")
-        respond(request_id, {"status": "unsubscribed"})
+        unsubscribe_delay = os.environ.get("DEEPK_UNSUBSCRIBE_DELAY")
+        if unsubscribe_delay:
+            delay = float(unsubscribe_delay)
+            delayed_id = request_id
+            threading.Thread(
+                target=lambda: (time.sleep(delay), respond(delayed_id, {"status": "unsubscribed"})),
+                daemon=True,
+            ).start()
+        else:
+            respond(request_id, {"status": "unsubscribed"})
         if MODE == "late" and TURN_COUNT == 1:
             send(
                 {
