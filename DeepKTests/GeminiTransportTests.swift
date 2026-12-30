@@ -418,6 +418,7 @@ struct GeminiTransportTests {
         try await testTimeoutSendsSessionCancel(server: server, tempDir: tempDir)
         try await testCancellationSendsSessionCancel(server: server, tempDir: tempDir)
         try await testExecutableResolverAndRealProbe(tempDir: tempDir)
+        try testStaleCLIDirectorySweep(tempDir: tempDir)
 
         print("GeminiTransportTests passed")
     }
@@ -522,11 +523,13 @@ struct GeminiTransportTests {
         precondition(argv.contains("--disable-telemetry"))
         precondition(argv.contains("--include-default-customizations=false"))
         precondition(argv.contains("--sandbox"))
-        if let appDataIdx = argv.firstIndex(of: "--app-data-dir"), appDataIdx + 1 < argv.count {
-            precondition(argv[appDataIdx + 1].hasPrefix("deepk-translation-"))
+        if let cliDirIdx = argv.firstIndex(of: "--cli_dir_name"), cliDirIdx + 1 < argv.count {
+            precondition(argv[cliDirIdx + 1].hasPrefix("deepk-translation-"))
         } else {
-            preconditionFailure("missing --app-data-dir flag")
+            preconditionFailure("missing --cli_dir_name flag")
         }
+        precondition(!argv.contains("--app-data-dir"), "--app-data-dir must not override agy login credentials")
+        precondition(!argv.contains("--app_data_dir"), "--app_data_dir must not override agy login credentials")
         precondition(argv.contains("--log-file"))
 
         let cwd = startup["cwd"] as? String ?? ""
@@ -1185,5 +1188,35 @@ struct GeminiTransportTests {
         let userResolved = try await userResolver.resolve()
         precondition(userResolved.executable.path == customPath)
         precondition(userResolved.source == .userSpecified)
+    }
+
+    private static func testStaleCLIDirectorySweep(tempDir: URL) throws {
+        let dir = tempDir.appendingPathComponent("sweep-root", isDirectory: true)
+        let staleDir = dir.appendingPathComponent("deepk-translation-old", isDirectory: true)
+        let freshDir = dir.appendingPathComponent("deepk-translation-fresh", isDirectory: true)
+        let conversationsDir = dir.appendingPathComponent("conversations", isDirectory: true)
+        let tokenFile = dir.appendingPathComponent("antigravity-oauth-token")
+        let settingsFile = dir.appendingPathComponent("settings.json")
+
+        let fm = FileManager.default
+        try fm.createDirectory(at: staleDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: freshDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: conversationsDir, withIntermediateDirectories: true)
+        try Data("stub".utf8).write(to: tokenFile)
+        try Data("{}".utf8).write(to: settingsFile)
+
+        let twoHoursAgo = Date().addingTimeInterval(-7200)
+        try fm.setAttributes([.modificationDate: twoHoursAgo], ofItemAtPath: staleDir.path)
+        try fm.setAttributes([.modificationDate: twoHoursAgo], ofItemAtPath: conversationsDir.path)
+        try fm.setAttributes([.modificationDate: twoHoursAgo], ofItemAtPath: tokenFile.path)
+        try fm.setAttributes([.modificationDate: twoHoursAgo], ofItemAtPath: settingsFile.path)
+
+        GeminiTranslationClient.sweepStaleCLIDirectories(in: dir)
+
+        precondition(!fm.fileExists(atPath: staleDir.path), "stale deepk-translation-* directory must be removed")
+        precondition(fm.fileExists(atPath: freshDir.path), "fresh deepk-translation-* directory must be kept")
+        precondition(fm.fileExists(atPath: conversationsDir.path), "conversations directory must be kept")
+        precondition(fm.fileExists(atPath: tokenFile.path), "antigravity-oauth-token must be kept")
+        precondition(fm.fileExists(atPath: settingsFile.path), "settings.json must be kept")
     }
 }
