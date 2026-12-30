@@ -9,11 +9,11 @@ import Darwin
 public actor GeminiTranslationClient {
     /// 자동 탐색에서 허용하는 가장 낮은 Antigravity CLI(`agy`) 버전이다.
     /// `acp --stdio`, `--disable-telemetry`, `--include-default-customizations=false`,
-    /// `--sandbox`, `--app-data-dir`, `--log-file`, `session/new`, `session/set_mode`,
+    /// `--sandbox`, `--cli_dir_name`, `--log-file`, `session/new`, `session/set_mode`,
     /// `session/set_model`, `session/prompt`, `session/cancel`, `session/close`를 확인한 기준이다.
     public static let minimumCLIVersion = "1.5.0"
     /// 프로토콜과 격리 옵션을 직접 검증한 버전이다. 더 높아도 막지 않고 설정에 표시만 한다.
-    public static let testedCLIVersion = "1.5.29"
+    public static let testedCLIVersion = "1.6.1"
 
     public static let defaultModel = TranslationProvider.gemini.defaultModel
 
@@ -360,6 +360,30 @@ public actor GeminiTranslationClient {
         }
     }
 
+    private final class DirectoryLock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var fd: Int32
+
+        init(fd: Int32) {
+            self.fd = fd
+        }
+
+        func release() {
+            let descriptor = lock.withLock { () -> Int32 in
+                let current = fd
+                fd = -1
+                return current
+            }
+            if descriptor >= 0 {
+                Darwin.close(descriptor)
+            }
+        }
+
+        deinit {
+            release()
+        }
+    }
+
     private struct PreparedSession: Sendable {
         let id: String
         var model: String
@@ -376,7 +400,9 @@ public actor GeminiTranslationClient {
     private typealias ResponseContinuation = CheckedContinuation<JSONValue, Error>
 
     private static let loginRequiredMessage = "터미널에서 agy login으로 Google 계정에 로그인한 뒤 연결 확인을 눌러 주세요. API 키로는 번역하지 않습니다."
-    private static let appDataDirPrefix = "deepk-translation-"
+    private static let defaultAppDataDirName = "antigravity-cli"
+    private static let cliDirPrefix = "deepk-translation-"
+    static let cliDirLockFileName = ".deepk-lock"
     private static let earlyResponseLimit = 64
 
     private let configuration: Configuration
@@ -395,7 +421,8 @@ public actor GeminiTranslationClient {
     private var stderrCollector: StderrCollector?
     private var stderrTask: Task<Void, Never>?
     private var isolatedWorkingDirectory: URL?
-    private var isolatedAppDataDirectory: URL?
+    private var isolatedCLIDirectory: URL?
+    private var isolatedCLIDirectoryLock: DirectoryLock?
     private var pendingResponses: [String: ResponseContinuation] = [:]
     /// 프로세스를 종료하면 함께 정리되는 best-effort 정리 요청(`session/close`)이다.
     /// 이 요청이 응답을 기다리는 동안에도 stale transport 재시작을 막지 않는다.
@@ -867,10 +894,12 @@ public actor GeminiTranslationClient {
             try? FileManager.default.removeItem(at: isolatedWorkingDirectory)
         }
         isolatedWorkingDirectory = nil
-        if let isolatedAppDataDirectory {
-            try? FileManager.default.removeItem(at: isolatedAppDataDirectory)
+        isolatedCLIDirectoryLock?.release()
+        isolatedCLIDirectoryLock = nil
+        if let isolatedCLIDirectory {
+            try? FileManager.default.removeItem(at: isolatedCLIDirectory)
         }
-        isolatedAppDataDirectory = nil
+        isolatedCLIDirectory = nil
     }
 
     // MARK: - Prewarm
@@ -1082,18 +1111,54 @@ public actor GeminiTranslationClient {
         }
     }
 
-    private static func sweepStaleAppDataDirectories(in geminiRoot: URL) {
+    static func resolveGeminiRoot(environment: [String: String]) -> URL {
+        let homePath = environment["HOME"].flatMap { !$0.isEmpty && $0.hasPrefix("/") ? $0 : nil } ?? NSHomeDirectory()
+        return URL(fileURLWithPath: homePath, isDirectory: true).appendingPathComponent(".gemini", isDirectory: true)
+    }
+
+    private static func acquireDirectoryLock(in directory: URL) -> DirectoryLock? {
+        let lockPath = directory.appendingPathComponent(cliDirLockFileName).path
+        let fd = Darwin.open(lockPath, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR)
+        guard fd >= 0 else { return nil }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            Darwin.close(fd)
+            return nil
+        }
+        return DirectoryLock(fd: fd)
+    }
+
+    private static func isCLIDirectoryUnlocked(at directory: URL) -> Bool {
+        let lockPath = directory.appendingPathComponent(cliDirLockFileName).path
+        let fd = Darwin.open(lockPath, O_RDWR | O_NOFOLLOW | O_CLOEXEC)
+        if fd < 0 {
+            return errno == ENOENT
+        }
+        let unlocked = flock(fd, LOCK_EX | LOCK_NB) == 0
+        Darwin.close(fd)
+        return unlocked
+    }
+
+    static func sweepStaleCLIDirectories(in directory: URL) {
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .creationDateKey, .contentModificationDateKey]
         guard let entries = try? FileManager.default.contentsOfDirectory(
-            at: geminiRoot,
-            includingPropertiesForKeys: [.contentModificationDateKey],
+            at: directory,
+            includingPropertiesForKeys: keys,
             options: [.skipsHiddenFiles]
         ) else { return }
         let cutoff = Date().addingTimeInterval(-3600)
-        for url in entries where url.lastPathComponent.hasPrefix(appDataDirPrefix) {
-            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            if modified < cutoff {
-                try? FileManager.default.removeItem(at: url)
-            }
+        for url in entries {
+            let name = url.lastPathComponent
+            guard name.hasPrefix(cliDirPrefix) else { continue }
+            let suffix = String(name.dropFirst(cliDirPrefix.count))
+            guard UUID(uuidString: suffix) != nil else { continue }
+            guard let values = try? url.resourceValues(forKeys: Set(keys)),
+                  values.isSymbolicLink != true,
+                  values.isDirectory == true
+            else { continue }
+            let dates = [values.creationDate, values.contentModificationDate].compactMap { $0 }
+            guard let newest = dates.max(), newest < cutoff else { continue }
+            guard isCLIDirectoryUnlocked(at: url) else { continue }
+            try? FileManager.default.removeItem(at: url)
         }
     }
 
@@ -1119,19 +1184,31 @@ public actor GeminiTranslationClient {
         let logFileURL = tempDirectory.appendingPathComponent("acp.log")
 
         var childEnv = Self.launchEnvironment(for: configuration)
-        let homePath = childEnv["HOME"] ?? NSHomeDirectory()
-        let geminiRoot = URL(fileURLWithPath: homePath, isDirectory: true).appendingPathComponent(".gemini", isDirectory: true)
-        Self.sweepStaleAppDataDirectories(in: geminiRoot)
-        let appDataDirName = "\(Self.appDataDirPrefix)\(UUID().uuidString)"
-        let appDataDirURL = geminiRoot.appendingPathComponent(appDataDirName, isDirectory: true)
-        // 사용자 `~/.gemini/antigravity-cli`의 설정·MCP·훅·대화 이력 저장소와 분리한다.
-        // 실제 `agy`만 이 디렉터리를 쓰며, 테스트 래퍼 실행 시에는 홈에 빈 디렉터리를 남기지 않도록 생성은 선택적이다.
+        let geminiRoot = Self.resolveGeminiRoot(environment: childEnv)
+        let defaultAppDataDirectory = geminiRoot.appendingPathComponent(Self.defaultAppDataDirName, isDirectory: true)
+        let cliDirName = "\(Self.cliDirPrefix)\(UUID().uuidString)"
+        let cliDirURL = defaultAppDataDirectory.appendingPathComponent(cliDirName, isDirectory: true)
+        var cliDirLock: DirectoryLock?
+        // `agy login`의 OAuth 자격 증명을 그대로 읽을 수 있도록 기본 app data 디렉터리(`~/.gemini/antigravity-cli`)는
+        // 유지하고, CLI 설정·캐시만 `--cli_dir_name` 하위 임시 디렉터리로 분리한다.
+        // 실제 `agy`만 이 디렉터리를 쓰며, 테스트 래퍼 실행 시에는 홈을 스캔하거나 빈 디렉터리를 만들지 않는다.
         if configuration.executableURL == nil {
+            Self.sweepStaleCLIDirectories(in: defaultAppDataDirectory)
+            // 0.6.x/0.7.0이 `~/.gemini/` 바로 아래에 남긴 예전 임시 디렉터리도 함께 정리한다.
+            Self.sweepStaleCLIDirectories(in: geminiRoot)
+            if !FileManager.default.fileExists(atPath: defaultAppDataDirectory.path) {
+                try? FileManager.default.createDirectory(
+                    at: defaultAppDataDirectory,
+                    withIntermediateDirectories: true,
+                    attributes: [.posixPermissions: 0o700]
+                )
+            }
             try? FileManager.default.createDirectory(
-                at: appDataDirURL,
+                at: cliDirURL,
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700]
             )
+            cliDirLock = Self.acquireDirectoryLock(in: cliDirURL)
         }
 
         let stdinPipe = Pipe()
@@ -1147,7 +1224,7 @@ public actor GeminiTranslationClient {
             "--disable-telemetry",
             "--include-default-customizations=false",
             "--sandbox",
-            "--app-data-dir", appDataDirName,
+            "--cli_dir_name", cliDirName,
             "--log-file", logFileURL.path
         ]
         child.currentDirectoryURL = tempDirectory
@@ -1169,7 +1246,8 @@ public actor GeminiTranslationClient {
         terminalError = nil
         streamClosed = false
         isolatedWorkingDirectory = tempDirectory
-        isolatedAppDataDirectory = configuration.executableURL == nil ? appDataDirURL : nil
+        isolatedCLIDirectory = cliDirURL
+        isolatedCLIDirectoryLock = cliDirLock
 
         child.terminationHandler = { [weak self] finished in
             let status = finished.terminationStatus
@@ -1805,6 +1883,7 @@ public actor GeminiTranslationClient {
             switch token.lowercased() {
             case "gemini": return "Gemini"
             case "hydrogen": return "Hydrogen"
+            case "helium": return "Helium"
             case "carbon": return "Carbon"
             case "neon": return "Neon"
             case "flash": return "Flash"

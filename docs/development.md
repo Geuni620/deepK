@@ -131,7 +131,7 @@ CLI 파일도 `.build/claude-runtime/<앱 식별자>/`에 따로 설치한다. �
 
 ## Antigravity CLI (Gemini) 준비
 
-Gemini 번역은 Google AI 구독(`Google AI Pro` / `Ultra`)으로 로그인한 공식 Antigravity CLI(`agy` 1.5.0 이상, 검증 버전 1.5.29)의 ACP 경로(`agy acp --stdio`)를 사용한다. 별도 API 키 과금이나 다른 제공자로 자동 전환하지 않는다.
+Gemini 번역은 Google AI 구독(`Google AI Pro` / `Ultra`)으로 로그인한 공식 Antigravity CLI(`agy` 1.5.0 이상, 검증 버전 1.6.1)의 ACP 경로(`agy acp --stdio`)를 사용한다. 별도 API 키 과금이나 다른 제공자로 자동 전환하지 않는다.
 
 deepK는 새 ACP 프로세스를 띄울 때 아래 순서로 후보를 찾고 `--version`을 실행해 확인한다(1.5.0 미만 제외).
 
@@ -140,7 +140,7 @@ deepK는 새 ACP 프로세스를 띄울 때 아래 순서로 후보를 찾고 `-
 3. 사용자 설치 위치: `~/.local/bin/agy`, `/opt/homebrew/bin/agy`, `/usr/local/bin/agy`, `/Applications/Antigravity.app/Contents/Resources/app/bin/agy`, `~/Applications/Antigravity.app/Contents/Resources/app/bin/agy`.
 4. 현재 프로세스 `PATH`의 각 디렉터리.
 
-실행 시에는 `~/.gemini/` 아래의 격리된 임시 데이터 디렉터리(`--app-data-dir`), `--disable-telemetry`, `--include-default-customizations=false`, `--sandbox`를 적용하고, `_meta.antigravity.tier`로 구독 티어를 확인한 뒤에만 번역 요청을 보낸다. 모델이 도구 호출이나 권한·파일 접근을 시도하면 즉시 세션을 취소한다.
+실행 시에는 `agy login` OAuth 자격 증명을 deepK가 토큰을 건드리지 않고 그대로 사용할 수 있도록 기본 앱 데이터 디렉터리(`~/.gemini/antigravity-cli`)를 유지한다. 대신 `--cli_dir_name`(`~/.gemini/antigravity-cli/deepk-translation-*`)으로 CLI 설정·캐시를 분리하고, ACP 로그는 임시 `--log-file`에 기록하며 `--disable-telemetry`, `--include-default-customizations=false`, `--sandbox`를 적용하고, `_meta.antigravity.tier`로 구독 티어를 확인한 뒤에만 번역 요청을 보낸다. 모델이 도구 호출이나 권한·파일 접근을 시도하면 즉시 세션을 취소한다.
 
 ```sh
 # 지정
