@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 private final class SynchronizedBox<T: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
@@ -138,6 +139,7 @@ for raw_line in sys.stdin:
                         {"modelId": "auto", "name": "Auto"},
                         {"modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"},
                         {"modelId": "gemini-4-carbon-low", "name": "Gemini 4 Carbon (Low)"},
+                        {"modelId": "gemini-4-helium-low", "name": "gemini-4-helium-low"},
                         {"modelId": "gemini-4-hydrogen-low", "name": "Gemini 4 Hydrogen (Low)"},
                         {"modelId": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"},
                         {"modelId": "claude-sonnet-5-5-low", "name": "Claude Sonnet 5.5 (Low)"},
@@ -418,6 +420,7 @@ struct GeminiTransportTests {
         try await testTimeoutSendsSessionCancel(server: server, tempDir: tempDir)
         try await testCancellationSendsSessionCancel(server: server, tempDir: tempDir)
         try await testExecutableResolverAndRealProbe(tempDir: tempDir)
+        try await testExecutableNilIsolationSweepAndCleanup(server: server, tempDir: tempDir)
         try testStaleCLIDirectorySweep(tempDir: tempDir)
 
         print("GeminiTransportTests passed")
@@ -463,9 +466,11 @@ struct GeminiTransportTests {
 
         let models = try await client.listModels(forceRefresh: true)
         precondition(
-            models.map(\.model) == ["gemini-4-hydrogen-low", "gemini-4-neon-high", "gemini-4-carbon-low"],
+            models.map(\.model) == ["gemini-4-hydrogen-low", "gemini-4-neon-high", "gemini-4-carbon-low", "gemini-4-helium-low"],
             "non-Gemini, orchestrator, and auto models must be filtered and default placed first: \(models)"
         )
+        let helium = models.first(where: { $0.model == "gemini-4-helium-low" })
+        precondition(helium?.displayName == "Gemini 4 Helium (Low)", "expected Helium displayName, got \(String(describing: helium?.displayName))")
 
         do {
             _ = try await client.translate(text: "Hello", source: "English", target: "Korean", model: "claude-sonnet-5-5-low")
@@ -524,12 +529,21 @@ struct GeminiTransportTests {
         precondition(argv.contains("--include-default-customizations=false"))
         precondition(argv.contains("--sandbox"))
         if let cliDirIdx = argv.firstIndex(of: "--cli_dir_name"), cliDirIdx + 1 < argv.count {
-            precondition(argv[cliDirIdx + 1].hasPrefix("deepk-translation-"))
+            let cliDirValue = argv[cliDirIdx + 1]
+            let prefix = "deepk-translation-"
+            precondition(cliDirValue.hasPrefix(prefix), "unexpected --cli_dir_name prefix: \(cliDirValue)")
+            let suffix = String(cliDirValue.dropFirst(prefix.count))
+            precondition(UUID(uuidString: suffix) != nil, "--cli_dir_name suffix must be a valid UUID: \(cliDirValue)")
         } else {
             preconditionFailure("missing --cli_dir_name flag")
         }
-        precondition(!argv.contains("--app-data-dir"), "--app-data-dir must not override agy login credentials")
-        precondition(!argv.contains("--app_data_dir"), "--app_data_dir must not override agy login credentials")
+        precondition(
+            !argv.contains {
+                $0 == "--app-data-dir" || $0.hasPrefix("--app-data-dir=")
+                    || $0 == "--app_data_dir" || $0.hasPrefix("--app_data_dir=")
+            },
+            "--app-data-dir/--app_data_dir must not override agy login credentials"
+        )
         precondition(argv.contains("--log-file"))
 
         let cwd = startup["cwd"] as? String ?? ""
@@ -1080,7 +1094,9 @@ struct GeminiTransportTests {
         let newPath = "/Users/tester/.local/bin/agy"
         let customPath = "/custom/bin/agy"
 
-        // 1) 버전 파싱 엄격성
+        // 1) 버전 파싱 엄격성 및 검증 버전 상수
+        precondition(GeminiTranslationClient.testedCLIVersion == "1.6.1")
+        precondition(GeminiTranslationClient.ExecutableResolver.testedVersion.description == GeminiTranslationClient.testedCLIVersion)
         precondition(GeminiTranslationClient.ExecutableResolver.Version(versionOutput: "1.5.29") == .init("1.5.29"))
         precondition(GeminiTranslationClient.ExecutableResolver.Version(versionOutput: "agy 1.5.29\n") == .init("1.5.29"))
         precondition(GeminiTranslationClient.ExecutableResolver.Version(versionOutput: "Python 3.12.1") == nil)
@@ -1190,31 +1206,223 @@ struct GeminiTransportTests {
         precondition(userResolved.source == .userSpecified)
     }
 
+    private static func writeFakeAgyWrapper(at directory: URL, name: String, version: String, server: URL) throws -> URL {
+        let wrapperURL = directory.appendingPathComponent(name)
+        let script = """
+        #!/bin/sh
+        if [ "$1" = "--version" ]; then
+          echo "\(version)"
+          exit 0
+        fi
+        exec /usr/bin/python3 "\(server.path)" "$@"
+        """
+        try script.write(to: wrapperURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapperURL.path)
+        return wrapperURL
+    }
+
+    private static func posixPermissions(at path: String) -> Int? {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: path)
+        return (attrs?[.posixPermissions] as? NSNumber)?.intValue
+    }
+
+    private static func testExecutableNilIsolationSweepAndCleanup(server: URL, tempDir: URL) async throws {
+        let fm = FileManager.default
+        let twoHoursAgo = Date().addingTimeInterval(-7200)
+        let fakeAgy161 = try writeFakeAgyWrapper(at: tempDir, name: "fake-agy-161", version: "1.6.1", server: server)
+        let fakeAgy162 = try writeFakeAgyWrapper(at: tempDir, name: "fake-agy-162", version: "1.6.2", server: server)
+
+        // 1) 기존 홈: 양쪽 stale 정리, 보존 파일 유지, cliDirURL 0o700 생성·락 보유·disconnect 시 삭제, 1.6.1 경계
+        let fakeHome = tempDir.appendingPathComponent("fake-home", isDirectory: true)
+        let geminiRoot = fakeHome.appendingPathComponent(".gemini", isDirectory: true)
+        let defaultAppDataDir = geminiRoot.appendingPathComponent("antigravity-cli", isDirectory: true)
+        try fm.createDirectory(at: defaultAppDataDir, withIntermediateDirectories: true)
+
+        let legacyStale = geminiRoot.appendingPathComponent("deepk-translation-\(UUID().uuidString)", isDirectory: true)
+        let appDataStale = defaultAppDataDir.appendingPathComponent("deepk-translation-\(UUID().uuidString)", isDirectory: true)
+        let conversationsDir = defaultAppDataDir.appendingPathComponent("conversations", isDirectory: true)
+        let tokenFile = defaultAppDataDir.appendingPathComponent("antigravity-oauth-token")
+        let settingsFile = defaultAppDataDir.appendingPathComponent("settings.json")
+        try fm.createDirectory(at: legacyStale, withIntermediateDirectories: true)
+        try fm.createDirectory(at: appDataStale, withIntermediateDirectories: true)
+        try fm.createDirectory(at: conversationsDir, withIntermediateDirectories: true)
+        try Data("stub".utf8).write(to: tokenFile)
+        try Data("{}".utf8).write(to: settingsFile)
+        for path in [legacyStale.path, appDataStale.path, conversationsDir.path, tokenFile.path, settingsFile.path] {
+            try fm.setAttributes([.creationDate: twoHoursAgo, .modificationDate: twoHoursAgo], ofItemAtPath: path)
+        }
+
+        let logURL = tempDir.appendingPathComponent("exec-nil.jsonl")
+        let client = GeminiTranslationClient(configuration: .init(
+            environment: ["HOME": fakeHome.path, "FAKE_AGY_MODE": "ok", "FAKE_AGY_LOG": logURL.path],
+            requestTimeout: 10,
+            translationTimeout: 10,
+            prewarmEnabled: false,
+            userExecutablePathProvider: { fakeAgy161.path }
+        ))
+        try await client.connect(forceRefresh: true)
+        let info161 = await client.executableInfo
+        precondition(info161?.version == "1.6.1", "expected 1.6.1, got \(String(describing: info161))")
+        precondition(info161?.isNewerThanTested == false, "1.6.1 must not be newer than testedCLIVersion")
+
+        precondition(!fm.fileExists(atPath: legacyStale.path), "legacy stale dir under ~/.gemini must be swept")
+        precondition(!fm.fileExists(atPath: appDataStale.path), "stale dir under ~/.gemini/antigravity-cli must be swept")
+        precondition(fm.fileExists(atPath: conversationsDir.path), "conversations dir must be preserved")
+        precondition(fm.fileExists(atPath: tokenFile.path), "antigravity-oauth-token must be preserved")
+        precondition(fm.fileExists(atPath: settingsFile.path), "settings.json must be preserved")
+
+        let events = try readLogEvents(at: logURL)
+        guard let startup = events.first(where: { ($0["event"] as? String) == "startup" }),
+              let argv = startup["argv"] as? [String],
+              let idx = argv.firstIndex(of: "--cli_dir_name"),
+              idx + 1 < argv.count
+        else {
+            preconditionFailure("missing --cli_dir_name in executableURL == nil startup")
+        }
+        let cliDirName = argv[idx + 1]
+        let createdCLIDir = defaultAppDataDir.appendingPathComponent(cliDirName, isDirectory: true)
+        precondition(fm.fileExists(atPath: createdCLIDir.path), "cliDirURL must be created under antigravity-cli")
+        precondition(!fm.fileExists(atPath: geminiRoot.appendingPathComponent(cliDirName).path), "cliDirURL must not be created directly under ~/.gemini")
+        precondition(posixPermissions(at: createdCLIDir.path) == 0o700, "cliDirURL must have 0o700 permissions")
+
+        let lockPath = createdCLIDir.appendingPathComponent(GeminiTranslationClient.cliDirLockFileName).path
+        let probeFD = Darwin.open(lockPath, O_RDWR | O_NOFOLLOW)
+        precondition(probeFD >= 0, "active cliDirURL lock file must exist")
+        let lockResult = flock(probeFD, LOCK_EX | LOCK_NB)
+        let lockErrno = errno
+        Darwin.close(probeFD)
+        precondition(lockResult != 0 && lockErrno == EWOULDBLOCK, "active cliDirURL must hold exclusive flock")
+
+        await client.disconnect()
+        precondition(!fm.fileExists(atPath: createdCLIDir.path), "cliDirURL must be removed on disconnect")
+
+        // 2) 신규 홈: ~/.gemini와 ~/.gemini/antigravity-cli 모두 0o700 생성, 1.6.2 -> isNewerThanTested == true
+        let freshHome = tempDir.appendingPathComponent("fresh-home", isDirectory: true)
+        try fm.createDirectory(at: freshHome, withIntermediateDirectories: true)
+        let freshLogURL = tempDir.appendingPathComponent("fresh-home.jsonl")
+        let freshClient = GeminiTranslationClient(configuration: .init(
+            environment: ["HOME": freshHome.path, "FAKE_AGY_MODE": "ok", "FAKE_AGY_LOG": freshLogURL.path],
+            requestTimeout: 10,
+            translationTimeout: 10,
+            prewarmEnabled: false,
+            userExecutablePathProvider: { fakeAgy162.path }
+        ))
+        try await freshClient.connect(forceRefresh: true)
+        let info162 = await freshClient.executableInfo
+        precondition(info162?.version == "1.6.2", "expected 1.6.2, got \(String(describing: info162))")
+        precondition(info162?.isNewerThanTested == true, "1.6.2 must be flagged newer than testedCLIVersion")
+
+        let freshGemini = freshHome.appendingPathComponent(".gemini", isDirectory: true)
+        let freshAppData = freshGemini.appendingPathComponent("antigravity-cli", isDirectory: true)
+        precondition(posixPermissions(at: freshGemini.path) == 0o700, "newly created ~/.gemini must be 0o700")
+        precondition(posixPermissions(at: freshAppData.path) == 0o700, "newly created ~/.gemini/antigravity-cli must be 0o700")
+        await freshClient.disconnect()
+        precondition(fm.fileExists(atPath: freshAppData.path), "disconnect must keep ~/.gemini/antigravity-cli")
+
+        // 3) executableURL != nil 경로에서도 래퍼(실제 agy)가 만든 --cli_dir_name 디렉터리는 disconnect 시 정리된다.
+        let fixedHome = tempDir.appendingPathComponent("fixed-home", isDirectory: true)
+        let fixedAppData = fixedHome.appendingPathComponent(".gemini/antigravity-cli", isDirectory: true)
+        try fm.createDirectory(at: fixedAppData, withIntermediateDirectories: true)
+        let creatingWrapper = tempDir.appendingPathComponent("creating-agy-wrapper")
+        let creatingScript = """
+        #!/bin/sh
+        prev=""
+        for arg in "$@"; do
+          if [ "$prev" = "--cli_dir_name" ]; then
+            mkdir -p "$HOME/.gemini/antigravity-cli/$arg"
+          fi
+          prev="$arg"
+        done
+        exec /usr/bin/python3 "\(server.path)" "$@"
+        """
+        try creatingScript.write(to: creatingWrapper, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: creatingWrapper.path)
+        let fixedLogURL = tempDir.appendingPathComponent("fixed-exec.jsonl")
+        let fixedClient = GeminiTranslationClient(configuration: .init(
+            executableURL: creatingWrapper,
+            environment: ["HOME": fixedHome.path, "FAKE_AGY_MODE": "ok", "FAKE_AGY_LOG": fixedLogURL.path],
+            requestTimeout: 10,
+            translationTimeout: 10,
+            prewarmEnabled: false
+        ))
+        try await fixedClient.connect(forceRefresh: true)
+        let fixedEvents = try readLogEvents(at: fixedLogURL)
+        guard let fixedStartup = fixedEvents.first(where: { ($0["event"] as? String) == "startup" }),
+              let fixedArgv = fixedStartup["argv"] as? [String],
+              let fixedIdx = fixedArgv.firstIndex(of: "--cli_dir_name"),
+              fixedIdx + 1 < fixedArgv.count
+        else {
+            preconditionFailure("missing --cli_dir_name in executableURL != nil startup")
+        }
+        let fixedCLIDir = fixedAppData.appendingPathComponent(fixedArgv[fixedIdx + 1], isDirectory: true)
+        precondition(fm.fileExists(atPath: fixedCLIDir.path), "wrapper must have created cliDirURL")
+        await fixedClient.disconnect()
+        precondition(!fm.fileExists(atPath: fixedCLIDir.path), "disconnect must remove cliDirURL even when executableURL != nil")
+    }
+
     private static func testStaleCLIDirectorySweep(tempDir: URL) throws {
+        // HOME 빈 문자열/상대 경로 방어 검증
+        let fallbackHome = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent(".gemini", isDirectory: true)
+        precondition(GeminiTranslationClient.resolveGeminiRoot(environment: ["HOME": ""]) == fallbackHome)
+        precondition(GeminiTranslationClient.resolveGeminiRoot(environment: ["HOME": "relative/home"]) == fallbackHome)
+        let explicitHome = GeminiTranslationClient.resolveGeminiRoot(environment: ["HOME": tempDir.path])
+        precondition(explicitHome == tempDir.appendingPathComponent(".gemini", isDirectory: true))
+
         let dir = tempDir.appendingPathComponent("sweep-root", isDirectory: true)
-        let staleDir = dir.appendingPathComponent("deepk-translation-old", isDirectory: true)
-        let freshDir = dir.appendingPathComponent("deepk-translation-fresh", isDirectory: true)
+        let staleDir = dir.appendingPathComponent("deepk-translation-\(UUID().uuidString)", isDirectory: true)
+        let withinHourDir = dir.appendingPathComponent("deepk-translation-\(UUID().uuidString)", isDirectory: true)
+        let prefixMismatchDir = dir.appendingPathComponent("backup-deepk-translation-\(UUID().uuidString)", isDirectory: true)
+        let barePrefixDir = dir.appendingPathComponent("deepk-translation", isDirectory: true)
+        let nonUUIDDir = dir.appendingPathComponent("deepk-translation-not-a-uuid", isDirectory: true)
+        let regularFile = dir.appendingPathComponent("deepk-translation-\(UUID().uuidString)")
+        let symlinkTarget = dir.appendingPathComponent("symlink-target", isDirectory: true)
+        let symlinkEntry = dir.appendingPathComponent("deepk-translation-\(UUID().uuidString)")
+        let lockedActiveDir = dir.appendingPathComponent("deepk-translation-\(UUID().uuidString)", isDirectory: true)
         let conversationsDir = dir.appendingPathComponent("conversations", isDirectory: true)
         let tokenFile = dir.appendingPathComponent("antigravity-oauth-token")
         let settingsFile = dir.appendingPathComponent("settings.json")
 
         let fm = FileManager.default
-        try fm.createDirectory(at: staleDir, withIntermediateDirectories: true)
-        try fm.createDirectory(at: freshDir, withIntermediateDirectories: true)
-        try fm.createDirectory(at: conversationsDir, withIntermediateDirectories: true)
+        for d in [staleDir, withinHourDir, prefixMismatchDir, barePrefixDir, nonUUIDDir, symlinkTarget, lockedActiveDir, conversationsDir] {
+            try fm.createDirectory(at: d, withIntermediateDirectories: true)
+        }
+        try Data("keep".utf8).write(to: regularFile)
+        try Data("target".utf8).write(to: symlinkTarget.appendingPathComponent("keep.txt"))
+        try fm.createSymbolicLink(at: symlinkEntry, withDestinationURL: symlinkTarget)
         try Data("stub".utf8).write(to: tokenFile)
         try Data("{}".utf8).write(to: settingsFile)
 
+        let activeLockPath = lockedActiveDir.appendingPathComponent(GeminiTranslationClient.cliDirLockFileName).path
+        let activeFD = Darwin.open(activeLockPath, O_CREAT | O_RDWR | O_NOFOLLOW, S_IRUSR | S_IWUSR)
+        precondition(activeFD >= 0)
+        precondition(flock(activeFD, LOCK_EX | LOCK_NB) == 0)
+        defer { Darwin.close(activeFD) }
+
         let twoHoursAgo = Date().addingTimeInterval(-7200)
-        try fm.setAttributes([.modificationDate: twoHoursAgo], ofItemAtPath: staleDir.path)
-        try fm.setAttributes([.modificationDate: twoHoursAgo], ofItemAtPath: conversationsDir.path)
-        try fm.setAttributes([.modificationDate: twoHoursAgo], ofItemAtPath: tokenFile.path)
-        try fm.setAttributes([.modificationDate: twoHoursAgo], ofItemAtPath: settingsFile.path)
+        let thirtyMinutesAgo = Date().addingTimeInterval(-1800)
+        for path in [staleDir.path, prefixMismatchDir.path, barePrefixDir.path, nonUUIDDir.path, regularFile.path, lockedActiveDir.path, conversationsDir.path, tokenFile.path, settingsFile.path] {
+            try fm.setAttributes([.creationDate: twoHoursAgo, .modificationDate: twoHoursAgo], ofItemAtPath: path)
+        }
+        try fm.setAttributes([.creationDate: thirtyMinutesAgo, .modificationDate: thirtyMinutesAgo], ofItemAtPath: withinHourDir.path)
+
+        // 심볼릭 링크 자체의 mtime도 2시간 전으로 설정한다.
+        var times = [
+            timeval(tv_sec: Int(twoHoursAgo.timeIntervalSince1970), tv_usec: 0),
+            timeval(tv_sec: Int(twoHoursAgo.timeIntervalSince1970), tv_usec: 0)
+        ]
+        _ = symlinkEntry.path.withCString { lutimes($0, &times) }
 
         GeminiTranslationClient.sweepStaleCLIDirectories(in: dir)
 
-        precondition(!fm.fileExists(atPath: staleDir.path), "stale deepk-translation-* directory must be removed")
-        precondition(fm.fileExists(atPath: freshDir.path), "fresh deepk-translation-* directory must be kept")
+        precondition(!fm.fileExists(atPath: staleDir.path), "stale deepk-translation-<UUID> directory must be removed")
+        precondition(fm.fileExists(atPath: withinHourDir.path), "30-minute-old directory must be kept within 1h cutoff")
+        precondition(fm.fileExists(atPath: prefixMismatchDir.path), "prefix mismatch directory must be kept")
+        precondition(fm.fileExists(atPath: barePrefixDir.path), "bare prefix directory must be kept")
+        precondition(fm.fileExists(atPath: nonUUIDDir.path), "non-UUID directory must be kept")
+        precondition(fm.fileExists(atPath: regularFile.path), "regular file must be kept")
+        precondition((try? fm.destinationOfSymbolicLink(atPath: symlinkEntry.path)) != nil, "symlink must be kept")
+        precondition(fm.fileExists(atPath: symlinkTarget.appendingPathComponent("keep.txt").path), "symlink target must be kept")
+        precondition(fm.fileExists(atPath: lockedActiveDir.path), "actively locked directory must be kept")
         precondition(fm.fileExists(atPath: conversationsDir.path), "conversations directory must be kept")
         precondition(fm.fileExists(atPath: tokenFile.path), "antigravity-oauth-token must be kept")
         precondition(fm.fileExists(atPath: settingsFile.path), "settings.json must be kept")
